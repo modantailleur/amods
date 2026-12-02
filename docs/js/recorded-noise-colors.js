@@ -30,16 +30,33 @@ export const RECORDED_NOISE_COLORS = {
     loopCrossfadeSeconds: 15,
     nativeCentroidHz: 857.8702035911797,
   },
-  bubbles: {
-    label: 'Bubbles',
+  fxBubbles: {
+    label: 'FX Bubbles',
     audioPath: '../audios/bubbles_cathedral.wav',
     loopCrossfadeSeconds: 15,
     nativeCentroidHz: 1150.185107041403,
+  },
+  bubbles: {
+    label: 'Bubbles',
+    audioPath: '../audios/bubbles.wav',
+    // Only a 10.89s source clip (vs. every other color's 40s+) - the
+    // default-sized 15s crossfade would eat most of it, so this gets a
+    // shorter one to keep more unique material per loop.
+    loopCrossfadeSeconds: 3,
+    nativeCentroidHz: 2440.9631058532837,
   },
   rain: {
     label: 'Rain',
     audioPath: '../audios/rain.wav',
     loopCrossfadeSeconds: 15,
     nativeCentroidHz: 6925.701545305518,
+  },
+  psBubbles: {
+    label: 'PS Bubbles',
+    audioPath: '../audios/ps_bubbles.wav',
+    // Same short clip as "Bubbles" (pitch-shifted, same length) - same
+    // shortened crossfade reasoning as that entry.
+    loopCrossfadeSeconds: 3,
+    nativeCentroidHz: 3488.2175353671087,
   },
 };
