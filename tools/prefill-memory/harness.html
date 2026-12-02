@@ -1,0 +1,171 @@
+<!-- Lives here, but generate_prefill.mjs copies it to docs/_prefill_harness.html
+     (and removes it afterward) before serving it - its own relative imports
+     (./js/worker-engine.js etc.) need to resolve exactly like debug.html's
+     do, i.e. from inside docs/, not from tools/prefill-memory/. See that
+     script's own header for what this page is for. -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>prefill harness (temporary)</title></head>
+<body>
+<script type="module">
+import { DENOISER_MODEL_PATHS } from './js/denoiser-models.js';
+
+const CHUNK_SIZE = 2400;
+let worker = null;
+let denoiserWorker = null;
+let latestStatus = null;
+let audioContext = null;
+let lastExportBuffer = null;
+let lastFreshStatus = undefined; // undefined = no reply yet; see __loadMemory/getFreshStatus
+
+window.__init = async function () {
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  const sr = audioContext.sampleRate;
+
+  worker = new Worker('./js/worker-engine.js', { type: 'module' });
+  worker.onmessage = (event) => {
+    const msg = event.data;
+    if (msg.type === 'status') {
+      latestStatus = msg.status;
+    } else if (msg.type === 'denoiseRequest') {
+      if (denoiserWorker) denoiserWorker.postMessage(msg, [msg.y.buffer]);
+    } else if (msg.type === 'memoryExported') {
+      lastExportBuffer = msg.buffer;
+    } else if (msg.type === 'statusNow') {
+      lastFreshStatus = msg.status;
+    } else if (msg.type === 'error') {
+      console.error('[worker error]', msg.message);
+    }
+  };
+
+  const denoiserPath = DENOISER_MODEL_PATHS.int8;
+  denoiserWorker = new Worker('./js/denoiser-worker.js', { type: 'module' });
+  denoiserWorker.onmessage = (event) => {
+    const msg = event.data;
+    if (msg.type === 'denoiseResult' || msg.type === 'denoiseError') {
+      worker.postMessage(msg, msg.result ? [msg.result.buffer] : []);
+    } else if (msg.type === 'error') {
+      console.error('[denoiser worker error]', msg.message);
+    }
+  };
+  denoiserWorker.postMessage({ type: 'init', path: denoiserPath, sr });
+
+  await new Promise((resolve) => {
+    const onReady = (event) => {
+      if (event.data.type === 'ready') {
+        worker.removeEventListener('message', onReady);
+        resolve();
+      }
+    };
+    worker.addEventListener('message', onReady);
+    worker.postMessage({
+      type: 'init',
+      config: {
+        sr,
+        chunkSize: CHUNK_SIZE,
+        debugTelemetry: true,
+        speakerModeEnabled: false,
+        vizEnabled: false,
+        vadType: 'ten',
+        noiseVadType: 'ten',
+        denoiserEnabled: true,
+        concealingThreshold: 0.5,
+        concealerMemoryThreshold: 0.8,
+        concealerEnabled: true,
+        noiseEnabled: false,
+      },
+    });
+  });
+  // See worker-engine.js's own comment on this message - disables the
+  // concealer's internal eviction cap entirely while the Node driver is
+  // deliberately letting memory overshoot its real target transiently
+  // before trimming it down itself.
+  worker.postMessage({ type: 'setMemoryMaxlen', value: 100000 });
+  return sr;
+};
+
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const CHUNKSZ = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNKSZ) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNKSZ));
+  }
+  return btoa(binary);
+}
+
+function fromBase64(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes.buffer;
+}
+
+// Feeds wavUrl's WHOLE audio, chunk by chunk, through the REAL live
+// pipeline (same worker-engine.js Worker, same denoiser Worker, same VAD) -
+// no per-speaker reset, exactly like switching mic input mid-session (see
+// main.js's connectSource comment: the concealer has no idea its audio's
+// origin changed). Stops early as soon as memory.length >= target (leaving
+// the rest of this file unfed - "move to the next audio" per the caller),
+// or runs out of samples and returns reachedTarget:false so the Node driver
+// moves on to the next speaker file without resetting anything.
+window.__feedUntil = async function (wavUrl, target) {
+  const response = await fetch(wavUrl);
+  const arrayBuffer = await response.arrayBuffer();
+  const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+  const samples = audioBuffer.getChannelData(0);
+
+  let offset = 0;
+  while (offset < samples.length) {
+    const end = Math.min(offset + CHUNK_SIZE, samples.length);
+    const chunk = new Float32Array(CHUNK_SIZE);
+    chunk.set(samples.subarray(offset, end));
+    worker.postMessage({ type: 'chunk', chunk }, [chunk.buffer]);
+    offset = end;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 0));
+    if (latestStatus && latestStatus.progress >= target) return { reachedTarget: true };
+  }
+  // Grace window for an in-flight _feedMemory call (denoiser latency) that
+  // might complete just after the last chunk was sent.
+  for (let i = 0; i < 20 && !(latestStatus && latestStatus.progress >= target); i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return { reachedTarget: Boolean(latestStatus && latestStatus.progress >= target) };
+};
+
+window.__exportMemory = async function () {
+  lastExportBuffer = null;
+  worker.postMessage({ type: 'exportMemory' });
+  for (let i = 0; i < 50 && !lastExportBuffer; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return toBase64(lastExportBuffer);
+};
+
+// Awaits a fresh (non-500ms-cached) status reply after the load, and
+// stamps it into latestStatus itself - otherwise the NEXT __feedUntil call
+// could see latestStatus still holding a stale PRE-load count (from
+// whenever the periodic status timer last ticked, possibly well before
+// this load/trim happened) and wrongly conclude its target was already
+// reached before it fed a single real chunk from the new file.
+window.__loadMemory = async function (b64) {
+  const buffer = fromBase64(b64);
+  worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
+  lastFreshStatus = undefined;
+  worker.postMessage({ type: 'getStatus' });
+  for (let i = 0; i < 100 && lastFreshStatus === undefined; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  latestStatus = lastFreshStatus;
+};
+
+window.__currentProgress = function () {
+  return latestStatus ? latestStatus.progress : 0;
+};
+</script>
+</body>
+</html>

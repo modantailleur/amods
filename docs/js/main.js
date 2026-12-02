@@ -19,6 +19,12 @@ import { RECORDED_NOISE_COLORS } from './recorded-noise-colors.js';
 // it up - on index.html, #debug-start-stop-btn etc. simply don't exist in the DOM.
 const DEBUG_MODE = window.DEBUG_MODE === true;
 const DEBUG_AUDIO_PATH = './audios/test.wav';
+// "Start from pre-filled queue" (debug.html's Concealer section) - a
+// batch of real memory entries (see memory-io.js's format) generated
+// offline, one clip per speaker, so testing the concealer doesn't need to
+// first talk long enough to fill memory_maxlen's worth of real clips from
+// scratch. See tools/prefill-memory/ for how this file was generated.
+const PREFILLED_MEMORY_PATH = './data/prefilled-memory-queue.bin';
 
 // Streams every console.log/warn/error from here on to a local terminal tool
 // (run `node scripts/debug-log-server.mjs`) instead of requiring DevTools +
@@ -74,6 +80,7 @@ const els = {
   concealingSmoothnessValue: document.getElementById('concealing-smoothness-value'),
   concealingOverlap: document.getElementById('concealing-overlap'),
   concealingOverlapValue: document.getElementById('concealing-overlap-value'),
+  prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
   noiseEnabledToggle: document.getElementById('noise-enabled-toggle'),
   noiseTypeSelect: document.getElementById('noise-type-select'),
@@ -1652,6 +1659,46 @@ els.concealingOverlap.addEventListener('input', () => {
   els.concealingOverlapValue.textContent = els.concealingOverlap.value;
   if (worker && running) worker.postMessage({ type: 'setConcealingOverlap', minRatio, maxRatio });
 });
+
+// "Start from pre-filled queue" - debug.html only. This is a one-shot
+// action, not a persistent setting (there's no "un-load" once the memory
+// is replaced), so unchecking it is always a no-op, and checking it again
+// later re-runs the same load (re-prompting if the queue is non-empty by
+// then). See PREFILLED_MEMORY_PATH's own comment and memory-io.js's format.
+if (DEBUG_MODE && els.prefillMemoryToggle) {
+  els.prefillMemoryToggle.addEventListener('change', async () => {
+    if (!els.prefillMemoryToggle.checked) return;
+    if (!worker || !running) {
+      els.prefillMemoryToggle.checked = false;
+      window.alert('Start a session first, then load the pre-filled memory queue.');
+      return;
+    }
+    // previousMemorySnapshot (see the concealer-visualization section
+    // below) already tracks the live memory array from the last 'status'
+    // tick - reading it here avoids a round-trip to the worker just to
+    // learn how many clips are currently in memory.
+    const currentCount = previousMemorySnapshot.length;
+    if (currentCount > 0) {
+      const ok = window.confirm(
+        `The memory queue already has ${currentCount} clip${currentCount === 1 ? '' : 's'} in it. `
+        + 'Empty it and replace it with the pre-filled set?',
+      );
+      if (!ok) {
+        els.prefillMemoryToggle.checked = false;
+        return;
+      }
+    }
+    try {
+      const response = await fetch(PREFILLED_MEMORY_PATH);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${PREFILLED_MEMORY_PATH})`);
+      const buffer = await response.arrayBuffer();
+      worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
+    } catch (e) {
+      els.prefillMemoryToggle.checked = false;
+      window.alert(`Failed to load the pre-filled memory queue: ${e.message}`);
+    }
+  });
+}
 
 els.noiseLevel.addEventListener('input', () => {
   const value = dbToMultiplier(els.noiseLevel.value);

@@ -26,6 +26,7 @@ import { applyFadeIn } from './audio-utils.js';
 import { installDebugLogRelay } from './debug-log.js';
 import { SpectrogramAnalyzer } from './spectrogram.js';
 import { EchoCanceller } from './echo-canceller.js';
+import { serializeMemory, deserializeMemory } from './memory-io.js';
 
 let stream = null;
 let concealer = null;
@@ -658,6 +659,44 @@ self.onmessage = (event) => {
       }
       break;
     }
+    case 'exportMemory': {
+      // Debug-only (see docs/debug.html's "Save memory queue" /
+      // generation tooling) - serializes the concealer's CURRENT memory
+      // (clips/features/voiceNames, not cooldowns - see memory-io.js) so
+      // it can be written to disk or re-loaded later via 'loadMemory'.
+      const buf = concealer ? serializeMemory(concealer.memory) : serializeMemory([]);
+      postMessage({ type: 'memoryExported', buffer: buf }, [buf]);
+      break;
+    }
+    case 'loadMemory':
+      // Replaces the concealer's memory wholesale (see debug.html's
+      // "Start from pre-filled queue" control, main.js's loadPrefilledMemory)
+      // - every loaded entry starts at cooldown 0, same as freshly-fed
+      // memory, so it's immediately eligible for selection.
+      if (concealer) concealer.memory = deserializeMemory(msg.buffer);
+      break;
+    case 'setMemoryMaxlen':
+      // Debug-only (see the pre-filled-queue generation tooling) - lets
+      // the generator temporarily disable _feedMemory's own oldest-first
+      // eviction (see granspeechmask.js) while it's deliberately letting
+      // memory overshoot past the real target count before trimming it
+      // down itself, so that eviction never silently drops one of the
+      // generator's own already-finalized entries first.
+      if (concealer) concealer.memoryMaxlen = msg.value;
+      break;
+    case 'getStatus':
+      // Debug-only (see the pre-filled-queue generation tooling) - an
+      // immediate status reply, unlike the periodic 500ms 'status'
+      // broadcast in startStatusLoop, so a caller driving loadMemory/
+      // exportMemory back-to-back isn't racing a stale cached count.
+      postMessage({ type: 'statusNow', status: concealer ? concealer.status() : null });
+      break;
+    case 'resetConcealerMemory':
+      // Debug-only (see the pre-filled-queue generation tooling) - clears
+      // the memory/pendingVoice state between batches without tearing down
+      // the whole session the way toggling "Concealer" off/on would.
+      if (concealer) concealer.releaseMemory();
+      break;
     case 'stop':
       if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
       break;
