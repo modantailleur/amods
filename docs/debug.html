@@ -83,9 +83,21 @@
           <span id="concealing-overlap-value" class="value">0.5</span>
         </div>
         <div class="row">
+          <label for="concealer-spread-type-select">Spread type</label>
+          <select id="concealer-spread-type-select">
+            <option value="rank" selected>Rank-weighted</option>
+            <option value="background">Primary + background</option>
+          </select>
+        </div>
+        <div class="row">
           <label for="concealer-spread">Spread</label>
           <input type="range" id="concealer-spread" min="0" max="1" step="0.05" value="0" />
           <span id="concealer-spread-value" class="value">0</span>
+        </div>
+        <div class="row spread-type-dependent">
+          <label for="concealer-background-ratio">Concealer/background ratio</label>
+          <input type="range" id="concealer-background-ratio" min="0" max="1" step="0.05" value="0" />
+          <span id="concealer-background-ratio-value" class="value">0</span>
         </div>
         <div class="row">
           <label><input type="checkbox" id="prefill-memory-toggle" /> Start from pre-filled queue</label>

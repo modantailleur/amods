@@ -256,6 +256,13 @@ h1 {
   visibility: hidden;
 }
 
+/* "Concealer/background ratio" only applies to "Spread type" = Primary +
+   background - same hidden-not-removed treatment as .noise-type-dependent
+   above, for the same "nothing below it shifts when switching" reason. */
+.spread-type-dependent.is-hidden {
+  visibility: hidden;
+}
+
 /* Concealer/Noise controls+level panels, and (debug.html only) the
    Concealer/Noise spectrograms and the concealing/memory-branch viz
    sections - unlike .noise-type-dependent above, these actually collapse

@@ -161,6 +161,16 @@ async function init(cfg) {
     // behavior, no separate on/off switch); live-tunable via
     // 'setConcealerSpread' below.
     concealer_spread: cfg.concealerSpread ?? 0,
+    // "Spread type" (debug.html only - see granspeechmask.js's
+    // _rankWeightedPicks vs. _primaryBackgroundPicks) - which of the two
+    // spreading schemes "Spread" above (and, for 'background', the ratio
+    // below) feeds into. Live-tunable via 'setConcealerSpreadType' below.
+    concealer_spread_type: cfg.concealerSpreadType ?? 'rank',
+    // "Concealer/background ratio" (debug.html only, 'background' spread
+    // type only - see granspeechmask.js's _primaryBackgroundWeights) -
+    // defaults to 0, exactly "no background" regardless of Spread. Live-
+    // tunable via 'setConcealerBackgroundRatio' below.
+    concealer_background_ratio: cfg.concealerBackgroundRatio ?? 0,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
@@ -576,6 +586,20 @@ self.onmessage = (event) => {
       // concealing event. 0 (default) is exactly the plain
       // single-best-match behavior - there is no separate on/off switch.
       if (concealer) concealer.spread = msg.value;
+      break;
+    case 'setConcealerSpreadType':
+      // "Spread type" dropdown (debug.html only, 'rank' or 'background' -
+      // see granspeechmask.js's _rankWeightedPicks/_primaryBackgroundPicks)
+      // - same live-read-inside-getConcealer treatment as setConcealerSpread
+      // above.
+      if (concealer) concealer.spreadType = msg.value;
+      break;
+    case 'setConcealerBackgroundRatio':
+      // "Concealer/background ratio" slider (debug.html only, 0-1,
+      // 'background' spread type only - see granspeechmask.js's
+      // _primaryBackgroundWeights) - same live-read treatment as the two
+      // setters above.
+      if (concealer) concealer.backgroundRatio = msg.value;
       break;
     case 'setConcealingNoise':
       // Dead code - the per-clip blur/noiseShape feature this drove

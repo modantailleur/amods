@@ -175,6 +175,26 @@ export class GranSpeechMask {
     // bigger = steeper falloff, so more of the eligible queue gets
     // audibly sidelined rather than mixed in at a comparable level.
     this.rankWeightDb = config.concealer_rank_weight_db ?? 36;
+    // Which of the two spreading schemes getConcealer uses to turn
+    // `eligible` into `picks` - 'rank' (default, _rankWeightedPicks, see
+    // _rankWeights' own docstring) spreads weight smoothly across every
+    // rank at once; 'background' (_primaryBackgroundPicks) instead always
+    // plays exactly one on-hold primary pick plus a flat-weighted
+    // "background" group mixed in underneath it, sized and balanced by
+    // this.spread/this.backgroundRatio below. Live-tunable via worker-
+    // engine.js's 'setConcealerSpreadType'.
+    this.spreadType = config.concealer_spread_type ?? 'rank';
+    // 'background' spreadType only (see _primaryBackgroundWeights) - the
+    // primary-vs-background power balance, 0 = no background at all
+    // (regardless of this.spread), 1 = only background (the primary pick
+    // is still selected/put on hold, just silent). Live-tunable via
+    // 'setConcealerBackgroundRatio'.
+    this.backgroundRatio = config.concealer_background_ratio ?? 0;
+    // dB range _primaryBackgroundWeights crossfades the primary/background
+    // power balance over, between backgroundRatio's hard 0/1 endpoints -
+    // same role/magnitude as rankWeightDb above, just for a plain two-way
+    // split instead of N ranks.
+    this.backgroundRatioDb = config.concealer_background_ratio_db ?? 36;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
@@ -664,6 +684,87 @@ export class GranSpeechMask {
   }
 
   /**
+   * 'rank' spreadType's own picks builder (see getConcealer/spreadType) -
+   * ranks every eligible entry by cosine distance (closest first) and
+   * spreads weight across as many ranks as this.spread calls for, via
+   * _rankWeights above.
+   */
+  _rankWeightedPicks(eligible) {
+    eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
+    const weights = this._rankWeights(eligible.length);
+    // Drop the negligible-weight tail - at spread's default of 0 (and any
+    // spread small enough that only rank 0 rounds to a nonzero share),
+    // this reduces to exactly one pick, same cost as the plain
+    // single-best-match code path this replaced.
+    return eligible.map((e, rank) => ({ idx: e.idx, weight: weights[rank] })).filter((p) => p.weight > 1e-6);
+  }
+
+  /**
+   * 'background' spreadType's own picks builder (see getConcealer/
+   * spreadType) - a fundamentally different idea from 'rank' above: rather
+   * than spreading weight smoothly across every rank, this always plays
+   * exactly one on-hold PRIMARY pick (the closest match - same entry
+   * 'rank' mode's own spread=0 would pick alone) plus a flat-weighted
+   * BACKGROUND group mixed in underneath it, none of which go on cooldown
+   * (see getConcealer's own cooldown comment just below - only the
+   * primary ever does, in either spreadType).
+   *
+   * this.spread (0-1) controls how MANY of the remaining eligible clips
+   * (after the primary) join the background: the this.spread fraction of
+   * them, always the ones closest to the live buffer (eligible is already
+   * distance-sorted) - 0 means no background at all (collapses to exactly
+   * one pick, same as 'rank' mode's own spread=0), 1 means every remaining
+   * eligible clip joins it. this.backgroundRatio (via
+   * _primaryBackgroundWeights below) separately controls the primary-vs-
+   * background power BALANCE, independent of how many clips are actually
+   * in the background group.
+   */
+  _primaryBackgroundPicks(eligible) {
+    eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
+    const primary = eligible[0];
+    const remaining = eligible.slice(1);
+    const backgroundCount = Math.round(Math.min(Math.max(this.spread, 0), 1) * remaining.length);
+    if (backgroundCount <= 0) return [{ idx: primary.idx, weight: 1 }];
+
+    const [primaryWeight, backgroundWeight] = this._primaryBackgroundWeights(this.backgroundRatio);
+    // picks[0] is always the primary pick, even at backgroundRatio=1 (where
+    // primaryWeight is exactly 0, see _primaryBackgroundWeights) - it's
+    // still the entry getConcealer puts on cooldown/reports as voiceName
+    // below; weight 0 just means it contributes no audio to the mix, not
+    // that it stops being "the" primary selection.
+    const picks = [{ idx: primary.idx, weight: primaryWeight }];
+    if (backgroundWeight > 1e-6) {
+      const perClipWeight = backgroundWeight / backgroundCount;
+      for (let i = 0; i < backgroundCount; i++) picks.push({ idx: remaining[i].idx, weight: perClipWeight });
+    }
+    return picks;
+  }
+
+  /**
+   * Primary/background power-balance crossfade for 'background' spreadType
+   * (see _primaryBackgroundPicks above) - ratio 0 is a hard, exact "no
+   * background at all" ([1, 0]) and ratio 1 is the mirror "only
+   * background" ([0, 1]), same hard-endpoint treatment _rankWeights gives
+   * this.spread's own 0/1 extremes (see its own docstring). Between them,
+   * the balance moves as a plain dB-linear crossfade
+   * (this.backgroundRatioDb total range, split evenly below/above the
+   * ratio=0.5 equal-power midpoint) converted to power weights summing to
+   * 1 - the same "dB, not a straight 0-1 linear fade" shape _rankWeights/
+   * rankWeightDb already uses elsewhere in this file, just applied to a
+   * plain two-way split instead of N ranks.
+   */
+  _primaryBackgroundWeights(ratio) {
+    const r = Math.min(Math.max(ratio, 0), 1);
+    if (r <= 1e-9) return [1, 0];
+    if (r >= 1 - 1e-9) return [0, 1];
+    const db = (r - 0.5) * this.backgroundRatioDb; // background-vs-primary POWER difference, in dB
+    const powerRatio = 10 ** (db / 10); // backgroundPower / primaryPower
+    const primaryWeight = 1 / (1 + powerRatio);
+    const backgroundWeight = powerRatio / (1 + powerRatio);
+    return [primaryWeight, backgroundWeight];
+  }
+
+  /**
    * Extend pendingVoice/the pending-speech window with x (updateMemory - the
    * check that can actually trigger a memory feed from that window - is now
    * the caller's job, run unconditionally every chunk; see stream.js), then,
@@ -731,15 +832,7 @@ export class GranSpeechMask {
       const bestIdx = randomIdxRange > 0 ? Math.floor(Math.random() * randomIdxRange) : 0;
       picks = [{ idx: bestIdx, weight: 1 }];
     } else {
-      eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
-      const weights = this._rankWeights(eligible.length);
-      // Drop the negligible-weight tail - at spread's default of 0 (and any
-      // spread small enough that only rank 0 rounds to a nonzero share),
-      // this reduces to exactly one pick, same cost as the plain
-      // single-best-match code path this replaced.
-      picks = eligible
-        .map((e, rank) => ({ idx: e.idx, weight: weights[rank] }))
-        .filter((p) => p.weight > 1e-6);
+      picks = this.spreadType === 'background' ? this._primaryBackgroundPicks(eligible) : this._rankWeightedPicks(eligible);
     }
 
     // Output buffer is sized to the closest/primary pick's own clip length
