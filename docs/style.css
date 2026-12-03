@@ -256,11 +256,16 @@ h1 {
   visibility: hidden;
 }
 
-/* "Concealer/background ratio" only applies to "Spread type" = Primary +
-   background - same hidden-not-removed treatment as .noise-type-dependent
-   above, for the same "nothing below it shifts when switching" reason. */
-.spread-type-dependent.is-hidden {
-  visibility: hidden;
+/* "Rank decay" only applies to "Bed strategy" = rank-weighted concealers;
+   "Bed spread"/"Concealer/Bed ratio" only apply to "Bed strategy" =
+   concealer over bed. Unlike .noise-type-dependent above (same-shape/
+   different-content swaps, where reserving space avoids a jarring
+   reflow), there's nothing else filling these rows' space while hidden,
+   so visibility: hidden would just leave a dead gap - collapses instead,
+   same as .concealer-dependent etc. below. */
+.rank-strategy-dependent.is-hidden,
+.bed-strategy-dependent.is-hidden {
+  display: none;
 }
 
 /* Concealer/Noise controls+level panels, and (debug.html only) the

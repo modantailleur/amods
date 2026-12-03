@@ -156,21 +156,31 @@ async function init(cfg) {
     // "FbdeDM" - see deesser.js; applied to the pendingVoice snapshot
     // BEFORE denoising, inside _feedMemory.
     de_ess: Boolean(cfg.deEsserEnabled),
-    // "Spread" (debug.html only - see granspeechmask.js's getConcealer/
-    // _rankWeights) - defaults to 0 (exactly the plain single-best-match
-    // behavior, no separate on/off switch); live-tunable via
-    // 'setConcealerSpread' below.
-    concealer_spread: cfg.concealerSpread ?? 0,
-    // "Spread type" (debug.html only - see granspeechmask.js's
-    // _rankWeightedPicks vs. _primaryBackgroundPicks) - which of the two
-    // spreading schemes "Spread" above (and, for 'background', the ratio
-    // below) feeds into. Live-tunable via 'setConcealerSpreadType' below.
-    concealer_spread_type: cfg.concealerSpreadType ?? 'rank',
-    // "Concealer/background ratio" (debug.html only, 'background' spread
-    // type only - see granspeechmask.js's _primaryBackgroundWeights) -
-    // defaults to 0, exactly "no background" regardless of Spread. Live-
-    // tunable via 'setConcealerBackgroundRatio' below.
-    concealer_background_ratio: cfg.concealerBackgroundRatio ?? 0,
+    // "Rank decay" (debug.html only, 'rank' bed strategy only - see
+    // granspeechmask.js's getConcealer/_rankWeights) - live-tunable via
+    // 'setConcealerRankDecay' below. Defaults to 0.05 - decorrelated from
+    // concealer_bed_spread below, each bed strategy keeping its own
+    // independent knob/default.
+    concealer_rank_decay: cfg.concealerRankDecay ?? 0.05,
+    // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
+    // _rankWeightedPicks vs. _primaryBedPicks) - which of the two spreading
+    // schemes above/below actually applies. Live-tunable via
+    // 'setConcealerBedStrategy' below. Defaults to 'rank' (with
+    // concealer_rank_decay 0.05 above) - settled on after extensive tuning
+    // via debug.html as the real production default, not just a
+    // debug-only experiment.
+    concealer_bed_strategy: cfg.concealerBedStrategy ?? 'rank',
+    // "Bed spread" (debug.html only, 'bed' bed strategy only - see
+    // granspeechmask.js's _primaryBedPicks) - live-tunable via
+    // 'setConcealerBedSpread' below. Defaults to 1.0 (every remaining
+    // eligible concealer joins the bed) - decorrelated from
+    // concealer_rank_decay above.
+    concealer_bed_spread: cfg.concealerBedSpread ?? 1.0,
+    // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
+    // see granspeechmask.js's _primaryBedWeights) - live-tunable via
+    // 'setConcealerBedRatio' below. Defaults to 0.3 - see
+    // concealer_bed_strategy just above.
+    concealer_bed_ratio: cfg.concealerBedRatio ?? 0.3,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
@@ -205,10 +215,10 @@ async function init(cfg) {
     // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js
     // and stream.js's own ConcealerEcho field) - applied ONLY to the
     // concealer track, never the noise bed or original mic signal.
-    // Defaults to 0 decay, exactly no echo at all - delaySeconds is
-    // irrelevant until decay is raised above 0. Live-tunable via
+    // Defaults to 0.3 decay - settled on after tuning this via debug.html,
+    // same as the bed strategy defaults above. Live-tunable via
     // 'setConcealerEchoDecay'/'setConcealerEchoDelay' below.
-    concealer_echo_decay: cfg.concealerEchoDecay ?? 0,
+    concealer_echo_decay: cfg.concealerEchoDecay ?? 0.3,
     concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
     // next to the "Concealer"/"Noise" sur-titles (see stream.js's own
@@ -587,27 +597,32 @@ self.onmessage = (event) => {
         concealer.concealingMaxTimeoutRatio = msg.maxRatio;
       }
       break;
-    case 'setConcealerSpread':
-      // "Spread" slider (debug.html only, 0-1 - see granspeechmask.js's
-      // _rankWeights) - read live inside getConcealer() every time a
-      // selection is made, so this takes effect on the very next
-      // concealing event. 0 (default) is exactly the plain
+    case 'setConcealerRankDecay':
+      // "Rank decay" slider (debug.html only, 0-1, 'rank' bed strategy only
+      // - see granspeechmask.js's _rankWeights) - read live inside
+      // getConcealer() every time a selection is made, so this takes
+      // effect on the very next concealing event. 0 is exactly the plain
       // single-best-match behavior - there is no separate on/off switch.
-      if (concealer) concealer.spread = msg.value;
+      if (concealer) concealer.rankDecay = msg.value;
       break;
-    case 'setConcealerSpreadType':
-      // "Spread type" dropdown (debug.html only, 'rank' or 'background' -
-      // see granspeechmask.js's _rankWeightedPicks/_primaryBackgroundPicks)
-      // - same live-read-inside-getConcealer treatment as setConcealerSpread
+    case 'setConcealerBedStrategy':
+      // "Bed strategy" dropdown (debug.html only, 'rank' or 'bed' - see
+      // granspeechmask.js's _rankWeightedPicks/_primaryBedPicks) - same
+      // live-read-inside-getConcealer treatment as setConcealerRankDecay
       // above.
-      if (concealer) concealer.spreadType = msg.value;
+      if (concealer) concealer.bedStrategy = msg.value;
       break;
-    case 'setConcealerBackgroundRatio':
-      // "Concealer/background ratio" slider (debug.html only, 0-1,
-      // 'background' spread type only - see granspeechmask.js's
-      // _primaryBackgroundWeights) - same live-read treatment as the two
-      // setters above.
-      if (concealer) concealer.backgroundRatio = msg.value;
+    case 'setConcealerBedSpread':
+      // "Bed spread" slider (debug.html only, 0-1, 'bed' bed strategy only
+      // - see granspeechmask.js's _primaryBedPicks) - same live-read
+      // treatment as setConcealerRankDecay above.
+      if (concealer) concealer.bedSpread = msg.value;
+      break;
+    case 'setConcealerBedRatio':
+      // "Concealer/Bed ratio" slider (debug.html only, 0-1, 'bed' bed
+      // strategy only - see granspeechmask.js's _primaryBedWeights) - same
+      // live-read treatment as the setters above.
+      if (concealer) concealer.bedRatio = msg.value;
       break;
     case 'setConcealerEchoDecay':
       // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-

@@ -80,11 +80,13 @@ const els = {
   concealingSmoothnessValue: document.getElementById('concealing-smoothness-value'),
   concealingOverlap: document.getElementById('concealing-overlap'),
   concealingOverlapValue: document.getElementById('concealing-overlap-value'),
-  concealerSpreadTypeSelect: document.getElementById('concealer-spread-type-select'),
-  concealerSpread: document.getElementById('concealer-spread'),
-  concealerSpreadValue: document.getElementById('concealer-spread-value'),
-  concealerBackgroundRatio: document.getElementById('concealer-background-ratio'),
-  concealerBackgroundRatioValue: document.getElementById('concealer-background-ratio-value'),
+  concealerBedStrategySelect: document.getElementById('concealer-bed-strategy-select'),
+  concealerRankDecay: document.getElementById('concealer-rank-decay'),
+  concealerRankDecayValue: document.getElementById('concealer-rank-decay-value'),
+  concealerBedSpread: document.getElementById('concealer-bed-spread'),
+  concealerBedSpreadValue: document.getElementById('concealer-bed-spread-value'),
+  concealerBedRatio: document.getElementById('concealer-bed-ratio'),
+  concealerBedRatioValue: document.getElementById('concealer-bed-ratio-value'),
   concealerEchoDecay: document.getElementById('concealer-echo-decay'),
   concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
   concealerEchoDelay: document.getElementById('concealer-echo-delay'),
@@ -755,24 +757,35 @@ async function ensureEngine() {
       fadeDuration: smoothnessToFadeDuration(els.concealingSmoothness.value),
       concealingOverlapMinRatio: overlapStopRatios(els.concealingOverlap.value).minRatio,
       concealingOverlapMaxRatio: overlapStopRatios(els.concealingOverlap.value).maxRatio,
-      // "Spread" (debug.html only - see granspeechmask.js's getConcealer/
-      // _rankWeights) - null-safe since index.html has no such control,
-      // same reasoning as speakerModeEnabled below. Defaults to 0, exactly
-      // the plain single-best-match behavior.
-      concealerSpread: els.concealerSpread ? parseFloat(els.concealerSpread.value) : 0,
-      // "Spread type" (debug.html only - see granspeechmask.js's
-      // _rankWeightedPicks/_primaryBackgroundPicks) - null-safe like
-      // concealerSpread above. Defaults to 'rank'.
-      concealerSpreadType: els.concealerSpreadTypeSelect ? els.concealerSpreadTypeSelect.value : 'rank',
-      // "Concealer/background ratio" (debug.html only, 'background' spread
-      // type only - see granspeechmask.js's _primaryBackgroundWeights) -
-      // null-safe like concealerSpread above. Defaults to 0, exactly "no
-      // background".
-      concealerBackgroundRatio: els.concealerBackgroundRatio ? parseFloat(els.concealerBackgroundRatio.value) : 0,
+      // "Rank decay" (debug.html only, 'rank' bed strategy only - see
+      // granspeechmask.js's getConcealer/_rankWeights) - null-safe since
+      // index.html has no such control, same reasoning as speakerModeEnabled
+      // below. Defaults to 0.05 - decorrelated from concealerBedSpread
+      // below, each bed strategy keeping its own independent knob/default.
+      concealerRankDecay: els.concealerRankDecay ? parseFloat(els.concealerRankDecay.value) : 0.05,
+      // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
+      // _rankWeightedPicks/_primaryBedPicks) - null-safe like
+      // concealerRankDecay above. Defaults to 'rank' (with concealerRankDecay
+      // 0.05 above) - settled on after tuning this extensively via
+      // debug.html as the real production default, not just a debug-only
+      // experiment.
+      concealerBedStrategy: els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'rank',
+      // "Bed spread" (debug.html only, 'bed' bed strategy only - see
+      // granspeechmask.js's _primaryBedPicks) - null-safe like
+      // concealerRankDecay above. Defaults to 1.0 (every remaining eligible
+      // concealer joins the bed) - decorrelated from concealerRankDecay
+      // above.
+      concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 1.0,
+      // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
+      // see granspeechmask.js's _primaryBedWeights) - null-safe like
+      // concealerRankDecay above. Defaults to 0.3 - see concealerBedStrategy
+      // just above.
+      concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.3,
       // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js)
-      // - null-safe like concealerSpread above. Defaults to 0 decay,
-      // exactly no echo at all.
-      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0,
+      // - null-safe like concealerRankDecay above. Defaults to 0.3 decay -
+      // settled on after tuning this via debug.html, same as the bed
+      // strategy defaults above.
+      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
       concealerEchoDelaySeconds: els.concealerEchoDelay ? parseFloat(els.concealerEchoDelay.value) : 0.3,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
@@ -1696,48 +1709,69 @@ els.concealingOverlap.addEventListener('input', () => {
   if (worker && running) worker.postMessage({ type: 'setConcealingOverlap', minRatio, maxRatio });
 });
 
-// "Spread type" dropdown - debug.html only (see granspeechmask.js's
-// _rankWeightedPicks/_primaryBackgroundPicks). Switches what "Spread"
-// below (and, for 'background', "Concealer/background ratio" below that)
-// actually mean - .spread-type-dependent (just the ratio row, for now) is
-// only relevant while 'background' is selected, same hidden-not-removed
+// "Bed strategy" dropdown - debug.html only (see granspeechmask.js's
+// _rankWeightedPicks/_primaryBedPicks). Switches which of "Rank decay"
+// ('rank') vs. "Bed spread"/"Concealer/Bed ratio" ('bed') below actually
+// apply - .rank-strategy-dependent/.bed-strategy-dependent rows are only
+// relevant while their own strategy is selected, same hidden-not-removed
 // treatment as updateNoiseTypeDependentVisibility's own rows.
-function updateSpreadTypeDependentVisibility() {
-  const isBackground = els.concealerSpreadTypeSelect && els.concealerSpreadTypeSelect.value === 'background';
-  document.querySelectorAll('.spread-type-dependent').forEach((row) => {
-    row.classList.toggle('is-hidden', !isBackground);
+function updateBedStrategyDependentVisibility() {
+  const isBed = els.concealerBedStrategySelect && els.concealerBedStrategySelect.value === 'bed';
+  document.querySelectorAll('.rank-strategy-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', isBed);
+  });
+  document.querySelectorAll('.bed-strategy-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', !isBed);
   });
 }
 
-if (DEBUG_MODE && els.concealerSpreadTypeSelect) {
-  updateSpreadTypeDependentVisibility();
-  els.concealerSpreadTypeSelect.addEventListener('change', () => {
-    updateSpreadTypeDependentVisibility();
+if (DEBUG_MODE && els.concealerBedStrategySelect) {
+  updateBedStrategyDependentVisibility();
+  els.concealerBedStrategySelect.addEventListener('change', () => {
+    updateBedStrategyDependentVisibility();
     if (worker && running) {
-      worker.postMessage({ type: 'setConcealerSpreadType', value: els.concealerSpreadTypeSelect.value });
+      worker.postMessage({ type: 'setConcealerBedStrategy', value: els.concealerBedStrategySelect.value });
     }
   });
 }
 
-// "Spread" slider - debug.html only (see granspeechmask.js's getConcealer/
-// _rankWeights). 0 (default) is exactly the plain single-best-match
-// behavior - there is no separate on/off switch, this IS the control.
-if (DEBUG_MODE && els.concealerSpread) {
-  els.concealerSpread.addEventListener('input', () => {
-    els.concealerSpreadValue.textContent = els.concealerSpread.value;
-    if (worker && running) worker.postMessage({ type: 'setConcealerSpread', value: parseFloat(els.concealerSpread.value) });
+// "Rank decay" slider - debug.html only, 'rank' bed strategy only (see
+// granspeechmask.js's getConcealer/_rankWeights). 0 is exactly the plain
+// single-best-match behavior - there is no separate on/off switch, this IS
+// the control. Decorrelated from "Bed spread" below - each bed strategy
+// keeps its own independent knob/default.
+if (DEBUG_MODE && els.concealerRankDecay) {
+  els.concealerRankDecay.addEventListener('input', () => {
+    els.concealerRankDecayValue.textContent = els.concealerRankDecay.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerRankDecay', value: parseFloat(els.concealerRankDecay.value) });
+    }
   });
 }
 
-// "Concealer/background ratio" slider - debug.html only, 'background'
-// spread type only (see granspeechmask.js's _primaryBackgroundWeights). 0
-// (default) is exactly "no background" regardless of Spread, 1 is "only
-// background" (the primary pick stays selected/on hold, just silent).
-if (DEBUG_MODE && els.concealerBackgroundRatio) {
-  els.concealerBackgroundRatio.addEventListener('input', () => {
-    els.concealerBackgroundRatioValue.textContent = els.concealerBackgroundRatio.value;
+// "Bed spread" slider - debug.html only, 'bed' bed strategy only (see
+// granspeechmask.js's _primaryBedPicks). 0 is exactly "no bed at all"
+// (collapses to the single on-hold primary pick), 1 (default) means every
+// remaining eligible concealer joins the bed. Decorrelated from "Rank
+// decay" above.
+if (DEBUG_MODE && els.concealerBedSpread) {
+  els.concealerBedSpread.addEventListener('input', () => {
+    els.concealerBedSpreadValue.textContent = els.concealerBedSpread.value;
     if (worker && running) {
-      worker.postMessage({ type: 'setConcealerBackgroundRatio', value: parseFloat(els.concealerBackgroundRatio.value) });
+      worker.postMessage({ type: 'setConcealerBedSpread', value: parseFloat(els.concealerBedSpread.value) });
+    }
+  });
+}
+
+// "Concealer/Bed ratio" slider - debug.html only, 'bed' bed strategy only
+// (see granspeechmask.js's _primaryBedWeights). 0 (default) is exactly "no
+// bed" regardless of Bed spread, 1 is "only bed" (the primary pick stays
+// selected/on hold, just silent).
+if (DEBUG_MODE && els.concealerBedRatio) {
+  els.concealerBedRatio.addEventListener('input', () => {
+    els.concealerBedRatioValue.textContent = els.concealerBedRatio.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerBedRatio', value: parseFloat(els.concealerBedRatio.value) });
     }
   });
 }

@@ -24,7 +24,7 @@ export class ConcealerEcho {
    *   read fresh on every process() call) - see worker-engine.js's
    *   'setConcealerEchoDecay'/'setConcealerEchoDelay'.
    */
-  constructor(sr, { decay = 0, delaySeconds = 0.3 } = {}) {
+  constructor(sr, { decay = 0.3, delaySeconds = 0.3 } = {}) {
     this.sr = sr;
     this.decay = decay;
     this.delaySeconds = delaySeconds;

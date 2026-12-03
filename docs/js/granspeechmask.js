@@ -22,14 +22,15 @@ const GATE_WINDOW_MS = 20;
 const GATE_RELATIVE_THRESHOLD_DB = -20;
 
 // _rankWeights calibration: targeting "the clip at the 10th-percentile rank
-// is this.rankWeightDb below rank 0 at spread 0.1, and the clip at the
-// 90th-percentile rank is this.rankWeightDb below rank 0 at spread 0.9" (see
-// _rankWeights/this.rankWeightDb below) solves to percentile(spread) =
-// spread itself - using the symmetric family percentile(s) = s^P/(s^P +
-// (1-s)^P) (which always has percentile(1-s) = 1-percentile(s), so the
-// spread=0.1 condition alone also fixes spread=0.9), solving
-// 0.1^P/(0.1^P+0.9^P) = 0.10 gives P = 1 exactly - i.e. no separate
-// exponent/pow is needed at all, the target rank is just spread * (count-1).
+// is this.rankWeightDb below rank 0 at rankDecay 0.1, and the clip at the
+// 90th-percentile rank is this.rankWeightDb below rank 0 at rankDecay 0.9"
+// (see _rankWeights/this.rankWeightDb below) solves to
+// percentile(rankDecay) = rankDecay itself - using the symmetric family
+// percentile(s) = s^P/(s^P + (1-s)^P) (which always has
+// percentile(1-s) = 1-percentile(s), so the rankDecay=0.1 condition alone
+// also fixes rankDecay=0.9), solving 0.1^P/(0.1^P+0.9^P) = 0.10 gives P = 1
+// exactly - i.e. no separate exponent/pow is needed at all, the target rank
+// is just rankDecay * (count-1).
 
 /**
  * Mean-square energy computed only over "active" sub-windows of x (20ms
@@ -164,37 +165,47 @@ export class GranSpeechMask {
     this.denoise = config.denoise ?? true;
     this.deEss = config.de_ess ?? false; // "FbdeDM" - see deesser.js, applied before denoising below
     this.concealingNoise = config.concealing_noise ?? 0; // see concealer-noise.js, applied after the VAD pass below, before storing
-    // "Spread" (0-1, live-tunable via worker-engine.js's
-    // 'setConcealerSpread') - see getConcealer/_rankWeights below. Defaults
-    // to 0, which collapses to exactly upstream amods' own single-
-    // best-match behavior - there is no separate on/off switch, spread IS
-    // the control.
-    this.spread = config.concealer_spread ?? 0;
+    // "Rank decay" (0-1, live-tunable via worker-engine.js's
+    // 'setConcealerRankDecay') - 'rank' bedStrategy only (see
+    // getConcealer/_rankWeights below). There is no separate on/off switch,
+    // rankDecay IS the control - 0 collapses to exactly upstream amods' own
+    // single-best-match behavior. Decorrelated from bedSpread below (each
+    // bed strategy gets its own independent knob/default) even though both
+    // ultimately feed _rankWeights' targetRank math.
+    this.rankDecay = config.concealer_rank_decay ?? 0.05;
     // dB gap _rankWeights targets between rank 0 and the rank at the
-    // spread-th percentile of the eligible queue (see _rankWeights) -
+    // rankDecay-th percentile of the eligible queue (see _rankWeights) -
     // bigger = steeper falloff, so more of the eligible queue gets
     // audibly sidelined rather than mixed in at a comparable level.
     this.rankWeightDb = config.concealer_rank_weight_db ?? 36;
-    // Which of the two spreading schemes getConcealer uses to turn
-    // `eligible` into `picks` - 'rank' (default, _rankWeightedPicks, see
-    // _rankWeights' own docstring) spreads weight smoothly across every
-    // rank at once; 'background' (_primaryBackgroundPicks) instead always
-    // plays exactly one on-hold primary pick plus a flat-weighted
-    // "background" group mixed in underneath it, sized and balanced by
-    // this.spread/this.backgroundRatio below. Live-tunable via worker-
-    // engine.js's 'setConcealerSpreadType'.
-    this.spreadType = config.concealer_spread_type ?? 'rank';
-    // 'background' spreadType only (see _primaryBackgroundWeights) - the
-    // primary-vs-background power balance, 0 = no background at all
-    // (regardless of this.spread), 1 = only background (the primary pick
-    // is still selected/put on hold, just silent). Live-tunable via
-    // 'setConcealerBackgroundRatio'.
-    this.backgroundRatio = config.concealer_background_ratio ?? 0;
-    // dB range _primaryBackgroundWeights crossfades the primary/background
-    // power balance over, between backgroundRatio's hard 0/1 endpoints -
-    // same role/magnitude as rankWeightDb above, just for a plain two-way
-    // split instead of N ranks.
-    this.backgroundRatioDb = config.concealer_background_ratio_db ?? 36;
+    // "Bed spread" (0-1, live-tunable via worker-engine.js's
+    // 'setConcealerBedSpread') - 'bed' bedStrategy only (see
+    // _primaryBedPicks below) - what fraction of the remaining eligible
+    // queue (after the on-hold primary pick) joins the flat-weighted bed
+    // group. Defaults to 1.0 (every remaining eligible concealer joins the
+    // bed) - decorrelated from rankDecay above, each bed strategy keeping
+    // its own independent knob/default.
+    this.bedSpread = config.concealer_bed_spread ?? 1.0;
+    // "Bed strategy" dropdown - which of the two spreading schemes
+    // getConcealer uses to turn `eligible` into `picks`: 'rank'
+    // (_rankWeightedPicks, see _rankWeights' own docstring) spreads weight
+    // smoothly across every rank at once; 'bed' (default, _primaryBedPicks)
+    // instead always plays exactly one on-hold primary pick plus a flat-
+    // weighted "bed" group mixed in underneath it, sized and balanced by
+    // this.bedSpread/this.bedRatio above/below. Live-tunable via
+    // worker-engine.js's 'setConcealerBedStrategy'.
+    this.bedStrategy = config.concealer_bed_strategy ?? 'rank';
+    // 'bed' bedStrategy only (see _primaryBedWeights) - the primary-vs-bed
+    // power balance, 0 = no bed at all (regardless of this.bedSpread), 1 =
+    // only bed (the primary pick is still selected/put on hold, just
+    // silent). Live-tunable via 'setConcealerBedRatio'. Defaults to 0.3,
+    // same reasoning as bedSpread/bedStrategy above.
+    this.bedRatio = config.concealer_bed_ratio ?? 0.3;
+    // dB range _primaryBedWeights crossfades the primary/bed power balance
+    // over, between bedRatio's hard 0/1 endpoints - same role/magnitude as
+    // rankWeightDb above, just for a plain two-way split instead of N
+    // ranks.
+    this.bedRatioDb = config.concealer_bed_ratio_db ?? 36;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
@@ -639,8 +650,8 @@ export class GranSpeechMask {
    * never ends up louder overall than a single full-level clip would (each
    * rank's own clip is independently energy-matched to the live buffer
    * first, in getConcealer, then scaled down by its share here before being
-   * summed in). this.spread (0-1, live-tunable) is a "temperature" knob: 0
-   * collapses every bit of weight onto rank 0 alone ([1, 0, 0, ...] -
+   * summed in). this.rankDecay (0-1, live-tunable) is a "temperature" knob:
+   * 0 collapses every bit of weight onto rank 0 alone ([1, 0, 0, ...] -
    * exactly upstream amods' own single-best-match behavior, not a separate
    * mode), 1 flattens every rank to an equal share (every eligible clip
    * plays at once, at an equal share each), values in between interpolate
@@ -649,30 +660,30 @@ export class GranSpeechMask {
    * SKiMEAR paper's beta_z equation into a single continuous rank-based
    * knob with base e, per the request that introduced this.)
    *
-   * T is calibrated per-call (not a fixed spread/(1-spread)) so the
+   * T is calibrated per-call (not a fixed rankDecay/(1-rankDecay)) so the
    * this.rankWeightDb-per-step decay rate (config.concealer_rank_weight_db,
    * default 36) lands on a specific rank PERCENTILE of the eligible queue
    * rather than a fixed absolute rank - see the module-level comment above
    * GATE_WINDOW_MS/this constructor's this.rankWeightDb assignment: at
-   * spread 0.1 the clip at the 10th-percentile rank is rankWeightDb below
-   * rank 0, at spread 0.9 the clip at the 90th-percentile rank is
-   * rankWeightDb below rank 0 (and at spread 0.5, the median-rank clip is
-   * rankWeightDb down) - this holds for any eligible `count`, not just the
-   * ~100-entry queue these numbers were picked against, since the target
-   * rank is spread * (count-1), not a hardcoded index.
+   * rankDecay 0.1 the clip at the 10th-percentile rank is rankWeightDb
+   * below rank 0, at rankDecay 0.9 the clip at the 90th-percentile rank is
+   * rankWeightDb below rank 0 (and at rankDecay 0.5, the median-rank clip
+   * is rankWeightDb down) - this holds for any eligible `count`, not just
+   * the ~100-entry queue these numbers were picked against, since the
+   * target rank is rankDecay * (count-1), not a hardcoded index.
    */
   _rankWeights(count) {
-    const spread = Math.min(Math.max(this.spread, 0), 1);
+    const rankDecay = Math.min(Math.max(this.rankDecay, 0), 1);
     const weights = new Float64Array(count);
-    if (count <= 1 || spread <= 1e-9) {
+    if (count <= 1 || rankDecay <= 1e-9) {
       weights[0] = 1;
       return weights;
     }
-    if (spread >= 1 - 1e-9) {
+    if (rankDecay >= 1 - 1e-9) {
       weights.fill(1 / count);
       return weights;
     }
-    const targetRank = spread * (count - 1);
+    const targetRank = rankDecay * (count - 1);
     const temperature = (20 / (this.rankWeightDb * Math.LN10)) * targetRank; // dB(r) = -rankWeightDb * r / targetRank
     let sum = 0;
     for (let r = 0; r < count; r++) {
@@ -684,9 +695,9 @@ export class GranSpeechMask {
   }
 
   /**
-   * 'rank' spreadType's own picks builder (see getConcealer/spreadType) -
+   * 'rank' bedStrategy's own picks builder (see getConcealer/bedStrategy) -
    * ranks every eligible entry by cosine distance (closest first) and
-   * spreads weight across as many ranks as this.spread calls for, via
+   * spreads weight across as many ranks as this.rankDecay calls for, via
    * _rankWeights above.
    */
   _rankWeightedPicks(eligible) {
@@ -700,68 +711,66 @@ export class GranSpeechMask {
   }
 
   /**
-   * 'background' spreadType's own picks builder (see getConcealer/
-   * spreadType) - a fundamentally different idea from 'rank' above: rather
-   * than spreading weight smoothly across every rank, this always plays
-   * exactly one on-hold PRIMARY pick (the closest match - same entry
-   * 'rank' mode's own spread=0 would pick alone) plus a flat-weighted
-   * BACKGROUND group mixed in underneath it, none of which go on cooldown
-   * (see getConcealer's own cooldown comment just below - only the
-   * primary ever does, in either spreadType).
+   * 'bed' bedStrategy's own picks builder (see getConcealer/bedStrategy) -
+   * a fundamentally different idea from 'rank' above: rather than
+   * spreading weight smoothly across every rank, this always plays exactly
+   * one on-hold PRIMARY pick (the closest match - same entry 'rank' mode's
+   * own spread=0 would pick alone) plus a flat-weighted BED group mixed in
+   * underneath it, none of which go on cooldown (see getConcealer's own
+   * cooldown comment just below - only the primary ever does, in either
+   * bedStrategy).
    *
-   * this.spread (0-1) controls how MANY of the remaining eligible clips
-   * (after the primary) join the background: the this.spread fraction of
-   * them, always the ones closest to the live buffer (eligible is already
-   * distance-sorted) - 0 means no background at all (collapses to exactly
-   * one pick, same as 'rank' mode's own spread=0), 1 means every remaining
-   * eligible clip joins it. this.backgroundRatio (via
-   * _primaryBackgroundWeights below) separately controls the primary-vs-
-   * background power BALANCE, independent of how many clips are actually
-   * in the background group.
+   * this.bedSpread (0-1) controls how MANY of the remaining eligible clips
+   * (after the primary) join the bed: the this.bedSpread fraction of them,
+   * always the ones closest to the live buffer (eligible is already
+   * distance-sorted) - 0 means no bed at all (collapses to exactly one
+   * pick, same as 'rank' mode's own rankDecay=0), 1 (the default) means
+   * every remaining eligible clip joins it. this.bedRatio (via
+   * _primaryBedWeights below) separately controls the primary-vs-bed power
+   * BALANCE, independent of how many clips are actually in the bed.
    */
-  _primaryBackgroundPicks(eligible) {
+  _primaryBedPicks(eligible) {
     eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
     const primary = eligible[0];
     const remaining = eligible.slice(1);
-    const backgroundCount = Math.round(Math.min(Math.max(this.spread, 0), 1) * remaining.length);
-    if (backgroundCount <= 0) return [{ idx: primary.idx, weight: 1 }];
+    const bedCount = Math.round(Math.min(Math.max(this.bedSpread, 0), 1) * remaining.length);
+    if (bedCount <= 0) return [{ idx: primary.idx, weight: 1 }];
 
-    const [primaryWeight, backgroundWeight] = this._primaryBackgroundWeights(this.backgroundRatio);
-    // picks[0] is always the primary pick, even at backgroundRatio=1 (where
-    // primaryWeight is exactly 0, see _primaryBackgroundWeights) - it's
-    // still the entry getConcealer puts on cooldown/reports as voiceName
-    // below; weight 0 just means it contributes no audio to the mix, not
-    // that it stops being "the" primary selection.
+    const [primaryWeight, bedWeight] = this._primaryBedWeights(this.bedRatio);
+    // picks[0] is always the primary pick, even at bedRatio=1 (where
+    // primaryWeight is exactly 0, see _primaryBedWeights) - it's still the
+    // entry getConcealer puts on cooldown/reports as voiceName below;
+    // weight 0 just means it contributes no audio to the mix, not that it
+    // stops being "the" primary selection.
     const picks = [{ idx: primary.idx, weight: primaryWeight }];
-    if (backgroundWeight > 1e-6) {
-      const perClipWeight = backgroundWeight / backgroundCount;
-      for (let i = 0; i < backgroundCount; i++) picks.push({ idx: remaining[i].idx, weight: perClipWeight });
+    if (bedWeight > 1e-6) {
+      const perClipWeight = bedWeight / bedCount;
+      for (let i = 0; i < bedCount; i++) picks.push({ idx: remaining[i].idx, weight: perClipWeight });
     }
     return picks;
   }
 
   /**
-   * Primary/background power-balance crossfade for 'background' spreadType
-   * (see _primaryBackgroundPicks above) - ratio 0 is a hard, exact "no
-   * background at all" ([1, 0]) and ratio 1 is the mirror "only
-   * background" ([0, 1]), same hard-endpoint treatment _rankWeights gives
-   * this.spread's own 0/1 extremes (see its own docstring). Between them,
-   * the balance moves as a plain dB-linear crossfade
-   * (this.backgroundRatioDb total range, split evenly below/above the
-   * ratio=0.5 equal-power midpoint) converted to power weights summing to
-   * 1 - the same "dB, not a straight 0-1 linear fade" shape _rankWeights/
-   * rankWeightDb already uses elsewhere in this file, just applied to a
-   * plain two-way split instead of N ranks.
+   * Primary/bed power-balance crossfade for 'bed' bedStrategy (see
+   * _primaryBedPicks above) - ratio 0 is a hard, exact "no bed at all"
+   * ([1, 0]) and ratio 1 is the mirror "only bed" ([0, 1]), same hard-
+   * endpoint treatment _rankWeights gives this.rankDecay's own 0/1 extremes
+   * (see its own docstring). Between them, the balance moves as a plain
+   * dB-linear crossfade (this.bedRatioDb total range, split evenly below/
+   * above the ratio=0.5 equal-power midpoint) converted to power weights
+   * summing to 1 - the same "dB, not a straight 0-1 linear fade" shape
+   * _rankWeights/rankWeightDb already uses elsewhere in this file, just
+   * applied to a plain two-way split instead of N ranks.
    */
-  _primaryBackgroundWeights(ratio) {
+  _primaryBedWeights(ratio) {
     const r = Math.min(Math.max(ratio, 0), 1);
     if (r <= 1e-9) return [1, 0];
     if (r >= 1 - 1e-9) return [0, 1];
-    const db = (r - 0.5) * this.backgroundRatioDb; // background-vs-primary POWER difference, in dB
-    const powerRatio = 10 ** (db / 10); // backgroundPower / primaryPower
+    const db = (r - 0.5) * this.bedRatioDb; // bed-vs-primary POWER difference, in dB
+    const powerRatio = 10 ** (db / 10); // bedPower / primaryPower
     const primaryWeight = 1 / (1 + powerRatio);
-    const backgroundWeight = powerRatio / (1 + powerRatio);
-    return [primaryWeight, backgroundWeight];
+    const bedWeight = powerRatio / (1 + powerRatio);
+    return [primaryWeight, bedWeight];
   }
 
   /**
@@ -772,8 +781,8 @@ export class GranSpeechMask {
    * every eligible clip (cooldown===0 and not too close to the live buffer -
    * same eligibility as upstream) by cosine distance to the recent live
    * buffer, weight each rank via _rankWeights (see its own comment - at
-   * this.spread's default of 0 only rank 0 gets nonzero weight, exactly
-   * upstream amods' own single-best-match behavior), discard the
+   * rankDecay's 0 extreme only rank 0 gets nonzero weight, exactly upstream
+   * amods' own single-best-match behavior), discard the
    * negligible-weight tail, individually energy-match each surviving pick
    * to the live buffer, scale by its own weight, and sum them together.
    * Falls back to a single random eligible-range clip (ignoring cooldown,
@@ -832,7 +841,7 @@ export class GranSpeechMask {
       const bestIdx = randomIdxRange > 0 ? Math.floor(Math.random() * randomIdxRange) : 0;
       picks = [{ idx: bestIdx, weight: 1 }];
     } else {
-      picks = this.spreadType === 'background' ? this._primaryBackgroundPicks(eligible) : this._rankWeightedPicks(eligible);
+      picks = this.bedStrategy === 'bed' ? this._primaryBedPicks(eligible) : this._rankWeightedPicks(eligible);
     }
 
     // Output buffer is sized to the closest/primary pick's own clip length

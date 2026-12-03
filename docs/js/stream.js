@@ -101,7 +101,7 @@ export class ConcealerStream {
     // live-tunable via plain property writes, see 'setConcealerEchoDecay'/
     // 'setConcealerEchoDelay' in worker-engine.js.
     this.concealerEcho = new ConcealerEcho(streamConfig.sr, {
-      decay: streamConfig.concealer_echo_decay ?? 0,
+      decay: streamConfig.concealer_echo_decay ?? 0.3,
       delaySeconds: streamConfig.concealer_echo_delay_seconds ?? 0.3,
     });
     this._playMixGain = 1.0;
