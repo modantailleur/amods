@@ -80,6 +80,8 @@ const els = {
   concealingSmoothnessValue: document.getElementById('concealing-smoothness-value'),
   concealingOverlap: document.getElementById('concealing-overlap'),
   concealingOverlapValue: document.getElementById('concealing-overlap-value'),
+  concealerSpread: document.getElementById('concealer-spread'),
+  concealerSpreadValue: document.getElementById('concealer-spread-value'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
   noiseEnabledToggle: document.getElementById('noise-enabled-toggle'),
@@ -738,6 +740,11 @@ async function ensureEngine() {
       fadeDuration: smoothnessToFadeDuration(els.concealingSmoothness.value),
       concealingOverlapMinRatio: overlapStopRatios(els.concealingOverlap.value).minRatio,
       concealingOverlapMaxRatio: overlapStopRatios(els.concealingOverlap.value).maxRatio,
+      // "Spread" (debug.html only - see granspeechmask.js's getConcealer/
+      // _rankWeights) - null-safe since index.html has no such control,
+      // same reasoning as speakerModeEnabled below. Defaults to 0, exactly
+      // the plain single-best-match behavior.
+      concealerSpread: els.concealerSpread ? parseFloat(els.concealerSpread.value) : 0,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.
@@ -1659,6 +1666,16 @@ els.concealingOverlap.addEventListener('input', () => {
   els.concealingOverlapValue.textContent = els.concealingOverlap.value;
   if (worker && running) worker.postMessage({ type: 'setConcealingOverlap', minRatio, maxRatio });
 });
+
+// "Spread" slider - debug.html only (see granspeechmask.js's getConcealer/
+// _rankWeights). 0 (default) is exactly the plain single-best-match
+// behavior - there is no separate on/off switch, this IS the control.
+if (DEBUG_MODE && els.concealerSpread) {
+  els.concealerSpread.addEventListener('input', () => {
+    els.concealerSpreadValue.textContent = els.concealerSpread.value;
+    if (worker && running) worker.postMessage({ type: 'setConcealerSpread', value: parseFloat(els.concealerSpread.value) });
+  });
+}
 
 // "Start from pre-filled queue" - debug.html only. This is a one-shot
 // action, not a persistent setting (there's no "un-load" once the memory

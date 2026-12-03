@@ -156,6 +156,11 @@ async function init(cfg) {
     // "FbdeDM" - see deesser.js; applied to the pendingVoice snapshot
     // BEFORE denoising, inside _feedMemory.
     de_ess: Boolean(cfg.deEsserEnabled),
+    // "Spread" (debug.html only - see granspeechmask.js's getConcealer/
+    // _rankWeights) - defaults to 0 (exactly the plain single-best-match
+    // behavior, no separate on/off switch); live-tunable via
+    // 'setConcealerSpread' below.
+    concealer_spread: cfg.concealerSpread ?? 0,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
@@ -563,6 +568,14 @@ self.onmessage = (event) => {
         concealer.concealingMinTimeoutRatio = msg.minRatio;
         concealer.concealingMaxTimeoutRatio = msg.maxRatio;
       }
+      break;
+    case 'setConcealerSpread':
+      // "Spread" slider (debug.html only, 0-1 - see granspeechmask.js's
+      // _rankWeights) - read live inside getConcealer() every time a
+      // selection is made, so this takes effect on the very next
+      // concealing event. 0 (default) is exactly the plain
+      // single-best-match behavior - there is no separate on/off switch.
+      if (concealer) concealer.spread = msg.value;
       break;
     case 'setConcealingNoise':
       // Dead code - the per-clip blur/noiseShape feature this drove

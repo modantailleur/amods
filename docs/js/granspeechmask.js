@@ -21,6 +21,16 @@ import { applyKWeighting } from './k-weighting.js';
 const GATE_WINDOW_MS = 20;
 const GATE_RELATIVE_THRESHOLD_DB = -20;
 
+// _rankWeights calibration: targeting "the clip at the 10th-percentile rank
+// is this.rankWeightDb below rank 0 at spread 0.1, and the clip at the
+// 90th-percentile rank is this.rankWeightDb below rank 0 at spread 0.9" (see
+// _rankWeights/this.rankWeightDb below) solves to percentile(spread) =
+// spread itself - using the symmetric family percentile(s) = s^P/(s^P +
+// (1-s)^P) (which always has percentile(1-s) = 1-percentile(s), so the
+// spread=0.1 condition alone also fixes spread=0.9), solving
+// 0.1^P/(0.1^P+0.9^P) = 0.10 gives P = 1 exactly - i.e. no separate
+// exponent/pow is needed at all, the target rank is just spread * (count-1).
+
 /**
  * Mean-square energy computed only over "active" sub-windows of x (20ms
  * windows whose own level is within GATE_RELATIVE_THRESHOLD_DB of the
@@ -154,6 +164,17 @@ export class GranSpeechMask {
     this.denoise = config.denoise ?? true;
     this.deEss = config.de_ess ?? false; // "FbdeDM" - see deesser.js, applied before denoising below
     this.concealingNoise = config.concealing_noise ?? 0; // see concealer-noise.js, applied after the VAD pass below, before storing
+    // "Spread" (0-1, live-tunable via worker-engine.js's
+    // 'setConcealerSpread') - see getConcealer/_rankWeights below. Defaults
+    // to 0, which collapses to exactly upstream amods' own single-
+    // best-match behavior - there is no separate on/off switch, spread IS
+    // the control.
+    this.spread = config.concealer_spread ?? 0;
+    // dB gap _rankWeights targets between rank 0 and the rank at the
+    // spread-th percentile of the eligible queue (see _rankWeights) -
+    // bigger = steeper falloff, so more of the eligible queue gets
+    // audibly sidelined rather than mixed in at a comparable level.
+    this.rankWeightDb = config.concealer_rank_weight_db ?? 36;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
@@ -592,14 +613,79 @@ export class GranSpeechMask {
   }
 
   /**
+   * Exponential-decay weights over `count` ranks (rank 0 = closest match to
+   * the live buffer, by cosine distance - see getConcealer), always summing
+   * to 1 regardless of count - mixing many ranks together at once this way
+   * never ends up louder overall than a single full-level clip would (each
+   * rank's own clip is independently energy-matched to the live buffer
+   * first, in getConcealer, then scaled down by its share here before being
+   * summed in). this.spread (0-1, live-tunable) is a "temperature" knob: 0
+   * collapses every bit of weight onto rank 0 alone ([1, 0, 0, ...] -
+   * exactly upstream amods' own single-best-match behavior, not a separate
+   * mode), 1 flattens every rank to an equal share (every eligible clip
+   * plays at once, at an equal share each), values in between interpolate
+   * smoothly - exp(-rank / T), renormalized to sum to 1 - between those two
+   * extremes. (Reformulated from the fixed-scarcity-tier gate in the
+   * SKiMEAR paper's beta_z equation into a single continuous rank-based
+   * knob with base e, per the request that introduced this.)
+   *
+   * T is calibrated per-call (not a fixed spread/(1-spread)) so the
+   * this.rankWeightDb-per-step decay rate (config.concealer_rank_weight_db,
+   * default 36) lands on a specific rank PERCENTILE of the eligible queue
+   * rather than a fixed absolute rank - see the module-level comment above
+   * GATE_WINDOW_MS/this constructor's this.rankWeightDb assignment: at
+   * spread 0.1 the clip at the 10th-percentile rank is rankWeightDb below
+   * rank 0, at spread 0.9 the clip at the 90th-percentile rank is
+   * rankWeightDb below rank 0 (and at spread 0.5, the median-rank clip is
+   * rankWeightDb down) - this holds for any eligible `count`, not just the
+   * ~100-entry queue these numbers were picked against, since the target
+   * rank is spread * (count-1), not a hardcoded index.
+   */
+  _rankWeights(count) {
+    const spread = Math.min(Math.max(this.spread, 0), 1);
+    const weights = new Float64Array(count);
+    if (count <= 1 || spread <= 1e-9) {
+      weights[0] = 1;
+      return weights;
+    }
+    if (spread >= 1 - 1e-9) {
+      weights.fill(1 / count);
+      return weights;
+    }
+    const targetRank = spread * (count - 1);
+    const temperature = (20 / (this.rankWeightDb * Math.LN10)) * targetRank; // dB(r) = -rankWeightDb * r / targetRank
+    let sum = 0;
+    for (let r = 0; r < count; r++) {
+      weights[r] = Math.exp(-r / temperature);
+      sum += weights[r];
+    }
+    for (let r = 0; r < count; r++) weights[r] /= sum;
+    return weights;
+  }
+
+  /**
    * Extend pendingVoice/the pending-speech window with x (updateMemory - the
    * check that can actually trigger a memory feed from that window - is now
    * the caller's job, run unconditionally every chunk; see stream.js), then,
-   * if not already mid-concealment and the memory is large enough, pick the
-   * clip whose features best match the recent live buffer (cosine distance,
-   * falling back to a random eligible clip if none are eligible), put it on
-   * cooldown, and return it energy-normalized to match the live buffer.
-   * Otherwise returns null (silence). Returns { audio: Float32Array|null, voiceName: string }.
+   * if not already mid-concealment and the memory is large enough, rank
+   * every eligible clip (cooldown===0 and not too close to the live buffer -
+   * same eligibility as upstream) by cosine distance to the recent live
+   * buffer, weight each rank via _rankWeights (see its own comment - at
+   * this.spread's default of 0 only rank 0 gets nonzero weight, exactly
+   * upstream amods' own single-best-match behavior), discard the
+   * negligible-weight tail, individually energy-match each surviving pick
+   * to the live buffer, scale by its own weight, and sum them together.
+   * Falls back to a single random eligible-range clip (ignoring cooldown,
+   * weight 1) if nothing at all passed the eligibility filter - same
+   * fallback upstream had.
+   *
+   * Only the primary (rank 0) pick goes on cooldown afterward - see the
+   * loop below for why putting every mixed-in entry on cooldown would be
+   * wrong at spread > 0.
+   *
+   * Returns the (pre-summed) result energy-normalized to match the live
+   * buffer, or null (silence) if nothing to conceal with yet. Returns
+   * { audio: Float32Array|null, voiceName: string }.
    */
   async getConcealer(x) {
     this.update(x); // extends pendingVoice with x, so it's included below
@@ -618,62 +704,106 @@ export class GranSpeechMask {
 
     const lengthCondition = Math.max(0, this.memory.length - this.maxConcealerDistanceToBuffer);
 
-    let minDistance = Infinity;
-    let bestIdx = 0;
+    // Every currently-eligible entry's cosine distance (cooldown===0 and
+    // not too close to the live buffer) - same eligibility rule upstream
+    // used to gate a single pick, now collecting every candidate so they
+    // can all be ranked and weighted, not just the closest.
+    const eligible = [];
     for (let i = 0; i < this.memory.length; i++) {
       const entry = this.memory[i];
-      let distance = Infinity;
-      if (entry.cooldown === 0 && i < lengthCondition) {
-        let dot = 0, clipNorm = 0;
-        for (let k = 0; k < xFeat.length; k++) {
-          dot += xFeat[k] * entry.feat[k];
-          clipNorm += entry.feat[k] * entry.feat[k];
-        }
-        clipNorm = Math.sqrt(clipNorm);
-        distance = 1 - dot / (xFeatNorm * (clipNorm + 1e-10));
+      if (entry.cooldown !== 0 || i >= lengthCondition) continue;
+      let dot = 0, clipNorm = 0;
+      for (let k = 0; k < xFeat.length; k++) {
+        dot += xFeat[k] * entry.feat[k];
+        clipNorm += entry.feat[k] * entry.feat[k];
       }
-      if (distance < minDistance) {
-        minDistance = distance;
-        bestIdx = i;
-      }
-    }
-    if (minDistance === Infinity) {
-      const randomIdxRange =
-        this.memory.length - this.maxConcealerDistanceToBuffer >= 0
-          ? this.memory.length - this.maxConcealerDistanceToBuffer
-          : this.memory.length;
-      bestIdx = randomIdxRange > 0 ? Math.floor(Math.random() * randomIdxRange) : 0;
+      clipNorm = Math.sqrt(clipNorm);
+      const distance = 1 - dot / (xFeatNorm * (clipNorm + 1e-10));
+      eligible.push({ idx: i, distance });
     }
 
-    const chosen = this.memory[bestIdx];
-    chosen.cooldown = this.maxCountdownReuse;
+    let picks; // [{ idx, weight }], weights summing to 1
+    if (eligible.length === 0) {
+      // Nothing eligible at all - same fallback as upstream: a random index
+      // from the whole lengthCondition range (ignoring cooldown), played
+      // alone at full weight.
+      const randomIdxRange = lengthCondition > 0 ? lengthCondition : this.memory.length;
+      const bestIdx = randomIdxRange > 0 ? Math.floor(Math.random() * randomIdxRange) : 0;
+      picks = [{ idx: bestIdx, weight: 1 }];
+    } else {
+      eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
+      const weights = this._rankWeights(eligible.length);
+      // Drop the negligible-weight tail - at spread's default of 0 (and any
+      // spread small enough that only rank 0 rounds to a nonzero share),
+      // this reduces to exactly one pick, same cost as the plain
+      // single-best-match code path this replaced.
+      picks = eligible
+        .map((e, rank) => ({ idx: e.idx, weight: weights[rank] }))
+        .filter((p) => p.weight > 1e-6);
+    }
 
-    // Normalize energy to match the live buffer - K-weighted and gated
-    // (see k-weighting.js and gatedMeanSquare's own comments for why), not
-    // a flat whole-signal average, on both sides for consistency. The live
-    // side is additionally chunked to the clip's own size first (see
-    // liveGatedMeanSquare's own comment) so both sides of the comparison
-    // are measured at the same time scale, not "a single clip" vs "the
-    // whole 2s history at once".
-    const liveMeanSq = liveGatedMeanSquare(pv, this.sr, chosen.clip.length);
-    const clipMeanSq = gatedMeanSquare(applyKWeighting(chosen.clip, this.sr), this.sr);
-    const energyScale = Math.sqrt(liveMeanSq) / Math.sqrt(clipMeanSq);
-    const concealer = new Float32Array(chosen.clip.length);
-    for (let i = 0; i < concealer.length; i++) concealer[i] = chosen.clip[i] * energyScale;
+    // Output buffer is sized to the closest/primary pick's own clip length
+    // (clip lengths can differ by at most 1 sample across entries - see
+    // _feedMemory's array_split-style splitting - so summing the rest into
+    // this size loses at most one trailing sample off a slightly longer
+    // clip, same non-issue _rankWeights' single-pick case had implicitly
+    // before this was ever a loop).
+    const outLen = this.memory[picks[0].idx].clip.length;
+    const concealer = new Float32Array(outLen);
+    // Hoisted out of the loop below - it doesn't depend on which entry is
+    // being mixed in (pv/sr are the same for all of them, and chunking by
+    // outLen instead of each individual chosen.clip.length is the same
+    // non-issue as outLen's own comment above). Computing this per-pick
+    // instead (as this used to) reruns a K-weighting filter pass over the
+    // whole ~2s live buffer once per mixed-in entry - at spread near 1,
+    // with dozens of eligible entries, that's dozens of redundant passes
+    // over the same buffer every single concealing event, which is what
+    // caused real audible lag.
+    const liveMeanSq = liveGatedMeanSquare(pv, this.sr, outLen);
+    let primaryVoiceName = '';
+    for (let p = 0; p < picks.length; p++) {
+      const { idx, weight } = picks[p];
+      const chosen = this.memory[idx];
+      // Only the primary (closest-match, rank 0) pick goes on cooldown -
+      // putting every mixed-in entry on cooldown (as this used to) could
+      // exhaust the ENTIRE eligible set in one cycle at high spread,
+      // forcing the very next call into the "nothing eligible" random-
+      // single-clip fallback above - which plays its one random pick at
+      // full weight (1), standing out sharply against the properly-ranked,
+      // much-smaller per-rank weights a real multi-way mix uses. Leaving
+      // the non-primary picks free to recur is deliberate: they're each
+      // only a small weighted fraction of the mix, so reuse there is far
+      // less perceptible than the rank-0 pick repeating would be.
+      if (p === 0) {
+        chosen.cooldown = this.maxCountdownReuse;
+        primaryVoiceName = chosen.voiceName;
+      }
 
-    // Debug-visualization only - see activeSelections' own comment above for
-    // why this tracks every still-playing selection, not just this one.
-    // remaining starts at the clip's own full length (how long its audio
-    // will actually take to drain out of pendingConc), which is NOT the
-    // same as concealingCountdown below (the real gate on the NEXT
-    // selection, which can fire sooner than that).
-    this.activeSelections.push({ index: bestIdx, remaining: concealer.length });
+      // Normalize energy to match the live buffer (liveMeanSq, hoisted
+      // above) - K-weighted and gated (see k-weighting.js and
+      // gatedMeanSquare's own comments for why), not a flat whole-signal
+      // average, on both sides for consistency. Scaling by `weight` AFTER
+      // matching to the live level (rather than before) is what makes
+      // weights summing to 1 keep the whole mix's overall level matched to
+      // a single live-level clip, regardless of how many ranks are being
+      // summed together.
+      const clipMeanSq = gatedMeanSquare(applyKWeighting(chosen.clip, this.sr), this.sr);
+      const energyScale = (Math.sqrt(liveMeanSq) / Math.sqrt(clipMeanSq)) * weight;
+      const n = Math.min(concealer.length, chosen.clip.length);
+      for (let i = 0; i < n; i++) concealer[i] += chosen.clip[i] * energyScale;
 
-    const minTimeout = Math.trunc(concealer.length * this.concealingMinTimeoutRatio);
-    const maxTimeout = Math.trunc(concealer.length * this.concealingMaxTimeoutRatio);
+      // Debug-visualization only - see activeSelections' own comment above
+      // for why this tracks every still-playing selection, not just the
+      // primary one. remaining starts at this entry's own clip length (how
+      // long its audio will actually take to drain out of pendingConc).
+      this.activeSelections.push({ index: idx, remaining: chosen.clip.length });
+    }
+
+    const minTimeout = Math.trunc(outLen * this.concealingMinTimeoutRatio);
+    const maxTimeout = Math.trunc(outLen * this.concealingMaxTimeoutRatio);
     this.concealingCountdown =
       maxTimeout > minTimeout ? minTimeout + Math.floor(Math.random() * (maxTimeout - minTimeout)) : minTimeout;
 
-    return { audio: concealer, voiceName: chosen.voiceName };
+    return { audio: concealer, voiceName: primaryVoiceName };
   }
 }
