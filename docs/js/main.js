@@ -665,6 +665,14 @@ async function ensureEngine() {
       els.status.textContent = `Engine error: ${msg.message}`;
     } else if (msg.type === 'ready') {
       els.status.textContent = 'Running';
+      // "Start from pre-filled queue" is a persistent intent, not a
+      // one-shot action - if it's checked, every fresh engine (including
+      // after a Stop/Play, since stop() tears the whole worker down and a
+      // new one starts with an empty memory) loads the pre-filled set
+      // right away, with no confirm needed (there's nothing to replace yet
+      // this early). See loadPrefilledMemory's own listener below for the
+      // "already running, queue has clips" confirm case.
+      if (DEBUG_MODE && els.prefillMemoryToggle && els.prefillMemoryToggle.checked) loadPrefilledMemory();
     } else if (msg.type === 'denoiseRequest') {
       // Relay to the separate denoiser worker (see below) rather than
       // handling it here - the whole point is that this heavy inference
@@ -1677,19 +1685,35 @@ if (DEBUG_MODE && els.concealerSpread) {
   });
 }
 
-// "Start from pre-filled queue" - debug.html only. This is a one-shot
-// action, not a persistent setting (there's no "un-load" once the memory
-// is replaced), so unchecking it is always a no-op, and checking it again
-// later re-runs the same load (re-prompting if the queue is non-empty by
-// then). See PREFILLED_MEMORY_PATH's own comment and memory-io.js's format.
+// "Start from pre-filled queue" - debug.html only. Fetches
+// PREFILLED_MEMORY_PATH and loads it into the running worker's memory (see
+// memory-io.js's format); on failure, unchecks the box and alerts.
+async function loadPrefilledMemory() {
+  try {
+    const response = await fetch(PREFILLED_MEMORY_PATH);
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${PREFILLED_MEMORY_PATH})`);
+    const buffer = await response.arrayBuffer();
+    worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
+  } catch (e) {
+    els.prefillMemoryToggle.checked = false;
+    window.alert(`Failed to load the pre-filled memory queue: ${e.message}`);
+  }
+}
+
+// The checkbox itself IS the persistent setting - checking it before a
+// session exists (or after Stop, for the next one) just records the
+// intent, actually loaded once the worker signals 'ready' (see
+// worker.onmessage above), so a session always starts with it already in
+// place rather than requiring a re-check every time. Unchecking is always a
+// no-op on a queue already loaded (there's no "un-load" to go back to) - it
+// only cancels the intent for the next fresh start. Checking it while a
+// session is already running loads immediately instead, confirming first
+// if doing so would blow away clips the live session has already
+// accumulated.
 if (DEBUG_MODE && els.prefillMemoryToggle) {
   els.prefillMemoryToggle.addEventListener('change', async () => {
     if (!els.prefillMemoryToggle.checked) return;
-    if (!worker || !running) {
-      els.prefillMemoryToggle.checked = false;
-      window.alert('Start a session first, then load the pre-filled memory queue.');
-      return;
-    }
+    if (!worker || !running) return; // recorded as intent only - see comment above
     // previousMemorySnapshot (see the concealer-visualization section
     // below) already tracks the live memory array from the last 'status'
     // tick - reading it here avoids a round-trip to the worker just to
@@ -1705,15 +1729,7 @@ if (DEBUG_MODE && els.prefillMemoryToggle) {
         return;
       }
     }
-    try {
-      const response = await fetch(PREFILLED_MEMORY_PATH);
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${PREFILLED_MEMORY_PATH})`);
-      const buffer = await response.arrayBuffer();
-      worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
-    } catch (e) {
-      els.prefillMemoryToggle.checked = false;
-      window.alert(`Failed to load the pre-filled memory queue: ${e.message}`);
-    }
+    await loadPrefilledMemory();
   });
 }
 
