@@ -2,6 +2,7 @@
 // "identity" in amods today (the only implementation that exists), so it's
 // inlined here rather than ported as its own abstraction.
 import { limitPeak } from './audio-utils.js';
+import { ConcealerEcho } from './concealer-echo.js';
 import { SpeechShapedNoise } from './speech-shaped-noise.js';
 import { WhiteNoiseGenerator, PinkNoiseGenerator } from './noise-generators.js';
 import { LevelTracker } from './level-tracker.js';
@@ -77,7 +78,7 @@ const MATCH_SOURCE_MAX_RATIO = 3;
 
 export class ConcealerStream {
   /**
-   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
+   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealer_echo_decay, concealer_echo_delay_seconds, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
    * @param {SileroVAD} sourceVad - the real-time "is speech happening now" VAD (distinct from concealer.vad).
    * @param {GranSpeechMask} concealer
    * @param {SileroVAD|TenVAD} noiseVad - dedicated VAD (own model instance, see worker-engine.js's init()) used only to gate SpeechShapedNoise's calibration input behind "Envelope purity" below; constructed with logitThreshold: null so predict() returns the raw speech ratio, not a bool.
@@ -94,6 +95,15 @@ export class ConcealerStream {
 
     this.pendingConcMaxSize = concealer.pendingConcMaxSize;
     this.pendingConc = new Float32Array(this.pendingConcMaxSize);
+    // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js) -
+    // applied to concBlock in processChunk below, so only the concealer
+    // track gets echoed, never the noise bed or original mic signal. Both
+    // live-tunable via plain property writes, see 'setConcealerEchoDecay'/
+    // 'setConcealerEchoDelay' in worker-engine.js.
+    this.concealerEcho = new ConcealerEcho(streamConfig.sr, {
+      decay: streamConfig.concealer_echo_decay ?? 0,
+      delaySeconds: streamConfig.concealer_echo_delay_seconds ?? 0.3,
+    });
     this._playMixGain = 1.0;
     this._recMixGain = 1.0;
     // Master on/off for the whole Concealer section - see
@@ -247,6 +257,7 @@ export class ConcealerStream {
     this.concealerEnabled = enabled;
     if (!enabled) {
       this.pendingConc.fill(0);
+      this.concealerEcho.reset();
       this.concealer.releaseMemory();
       // Re-enabling later starts a fresh ramp (see CONCEALER_RAMP_SECONDS'
       // own comment) - AEC3's convergence state may well have drifted
@@ -425,6 +436,13 @@ export class ConcealerStream {
     // Shift the ring buffer left by `frames`, zero-filling the tail.
     this.pendingConc.copyWithin(0, frames);
     this.pendingConc.fill(0, this.pendingConc.length - frames);
+    // In-place - echoes concBlock BEFORE it's mixed into playSum/recSum
+    // below (and before it's returned as concealerBlock, so debug.html's
+    // "Concealer" spectrogram shows what's actually audible too). concBlock
+    // is already guaranteed all-zero while concealerEnabled is false (see
+    // its own comment at the mix below), so running this unconditionally
+    // on silence is harmless - no extra gate needed here.
+    this.concealerEcho.process(concBlock);
 
     const playMic = new Float32Array(frames);
     const recMic = new Float32Array(frames);

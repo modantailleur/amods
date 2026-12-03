@@ -85,6 +85,10 @@ const els = {
   concealerSpreadValue: document.getElementById('concealer-spread-value'),
   concealerBackgroundRatio: document.getElementById('concealer-background-ratio'),
   concealerBackgroundRatioValue: document.getElementById('concealer-background-ratio-value'),
+  concealerEchoDecay: document.getElementById('concealer-echo-decay'),
+  concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
+  concealerEchoDelay: document.getElementById('concealer-echo-delay'),
+  concealerEchoDelayValue: document.getElementById('concealer-echo-delay-value'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
   noiseEnabledToggle: document.getElementById('noise-enabled-toggle'),
@@ -765,6 +769,11 @@ async function ensureEngine() {
       // null-safe like concealerSpread above. Defaults to 0, exactly "no
       // background".
       concealerBackgroundRatio: els.concealerBackgroundRatio ? parseFloat(els.concealerBackgroundRatio.value) : 0,
+      // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js)
+      // - null-safe like concealerSpread above. Defaults to 0 decay,
+      // exactly no echo at all.
+      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0,
+      concealerEchoDelaySeconds: els.concealerEchoDelay ? parseFloat(els.concealerEchoDelay.value) : 0.3,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.
@@ -1730,6 +1739,22 @@ if (DEBUG_MODE && els.concealerBackgroundRatio) {
     if (worker && running) {
       worker.postMessage({ type: 'setConcealerBackgroundRatio', value: parseFloat(els.concealerBackgroundRatio.value) });
     }
+  });
+}
+
+// "Echo decay"/"Echo delay" sliders - debug.html only (see concealer-
+// echo.js). Decay 0 (default) is exactly no echo at all, regardless of
+// delay. Applied only to the concealer track, in stream.js's processChunk.
+if (DEBUG_MODE && els.concealerEchoDecay) {
+  els.concealerEchoDecay.addEventListener('input', () => {
+    els.concealerEchoDecayValue.textContent = els.concealerEchoDecay.value;
+    if (worker && running) worker.postMessage({ type: 'setConcealerEchoDecay', value: parseFloat(els.concealerEchoDecay.value) });
+  });
+}
+if (DEBUG_MODE && els.concealerEchoDelay) {
+  els.concealerEchoDelay.addEventListener('input', () => {
+    els.concealerEchoDelayValue.textContent = els.concealerEchoDelay.value;
+    if (worker && running) worker.postMessage({ type: 'setConcealerEchoDelay', value: parseFloat(els.concealerEchoDelay.value) });
   });
 }
 

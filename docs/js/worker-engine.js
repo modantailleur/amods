@@ -202,6 +202,14 @@ async function init(cfg) {
     monitor_gain: cfg.monitorGain ?? 0.0,
     record_mic_gain: 1.0,
     conc_multiplier: cfg.concMultiplier ?? 1.0,
+    // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js
+    // and stream.js's own ConcealerEcho field) - applied ONLY to the
+    // concealer track, never the noise bed or original mic signal.
+    // Defaults to 0 decay, exactly no echo at all - delaySeconds is
+    // irrelevant until decay is raised above 0. Live-tunable via
+    // 'setConcealerEchoDecay'/'setConcealerEchoDelay' below.
+    concealer_echo_decay: cfg.concealerEchoDecay ?? 0,
+    concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
     // next to the "Concealer"/"Noise" sur-titles (see stream.js's own
     // comment on concealerEnabled/noiseEnabled) - a real disable
@@ -600,6 +608,18 @@ self.onmessage = (event) => {
       // _primaryBackgroundWeights) - same live-read treatment as the two
       // setters above.
       if (concealer) concealer.backgroundRatio = msg.value;
+      break;
+    case 'setConcealerEchoDecay':
+      // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-
+      // echo.js) - read fresh on every ConcealerEcho.process() call inside
+      // stream.js's processChunk, so this takes effect on the very next
+      // chunk.
+      if (stream) stream.concealerEcho.decay = msg.value;
+      break;
+    case 'setConcealerEchoDelay':
+      // "Echo delay" slider (debug.html only, seconds - see concealer-
+      // echo.js) - same live-read treatment as setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.delaySeconds = msg.value;
       break;
     case 'setConcealingNoise':
       // Dead code - the per-clip blur/noiseShape feature this drove
