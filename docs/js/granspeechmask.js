@@ -782,13 +782,23 @@ export class GranSpeechMask {
       // Normalize energy to match the live buffer (liveMeanSq, hoisted
       // above) - K-weighted and gated (see k-weighting.js and
       // gatedMeanSquare's own comments for why), not a flat whole-signal
-      // average, on both sides for consistency. Scaling by `weight` AFTER
-      // matching to the live level (rather than before) is what makes
-      // weights summing to 1 keep the whole mix's overall level matched to
-      // a single live-level clip, regardless of how many ranks are being
-      // summed together.
+      // average, on both sides for consistency. Scaling by `sqrt(weight)`
+      // (POWER share, not amplitude share) rather than `weight` directly is
+      // what gets the summed mix close to matching a single live-level
+      // clip's overall level regardless of how many ranks are being summed
+      // together: the picks being mixed are distinct, unrelated clips, not
+      // copies of one signal, so they add as independent (incoherent)
+      // sources - summed POWER is what adds across picks, not summed
+      // amplitude - and plain `weight` (no sqrt) only holds the total
+      // steady under the (wrong, for real distinct clips) assumption that
+      // every pick is perfectly correlated with every other. This is only
+      // "close", not exact, since real clips are never perfectly
+      // uncorrelated either - see the final masterCorrection pass below,
+      // right after this loop, for what actually nails the master
+      // concealer's overall level exactly rather than relying on this
+      // being a perfect assumption.
       const clipMeanSq = gatedMeanSquare(applyKWeighting(chosen.clip, this.sr), this.sr);
-      const energyScale = (Math.sqrt(liveMeanSq) / Math.sqrt(clipMeanSq)) * weight;
+      const energyScale = (Math.sqrt(liveMeanSq) / Math.sqrt(clipMeanSq)) * Math.sqrt(weight);
       const n = Math.min(concealer.length, chosen.clip.length);
       for (let i = 0; i < n; i++) concealer[i] += chosen.clip[i] * energyScale;
 
@@ -797,6 +807,29 @@ export class GranSpeechMask {
       // primary one. remaining starts at this entry's own clip length (how
       // long its audio will actually take to drain out of pendingConc).
       this.activeSelections.push({ index: idx, remaining: chosen.clip.length });
+    }
+
+    // Final corrective pass: measure the ACTUAL level the summed master
+    // concealer came out to (same K-weighted+gated metric as every
+    // per-pick match above) and rescale the whole buffer by whatever it
+    // takes to put that exactly at the live buffer's own level - rather
+    // than trusting the sqrt(weight) per-pick scaling above to already be
+    // exactly right. It's only approximately right in practice (real
+    // picked clips are never perfectly uncorrelated with each other the
+    // way that scaling assumes, and gatedMeanSquare's own windowed-average
+    // gating is a nonlinear operation that doesn't commute exactly with
+    // summation either), so without this, spread still measurably shifted
+    // the master concealer's overall level by a dB or two depending on
+    // which clips happened to get picked. This removes that residual by
+    // directly measuring and fixing the actual outcome instead of relying
+    // on an idealized assumption about it - the master concealer's level
+    // now matches the live buffer's by construction, regardless of spread,
+    // exactly the same way a single full-weight pick (rank 0 alone, where
+    // this correction is always ~1x already) always has.
+    const masterMeanSq = gatedMeanSquare(applyKWeighting(concealer, this.sr), this.sr);
+    if (masterMeanSq > 0) {
+      const masterCorrection = Math.sqrt(liveMeanSq) / Math.sqrt(masterMeanSq);
+      for (let i = 0; i < concealer.length; i++) concealer[i] *= masterCorrection;
     }
 
     const minTimeout = Math.trunc(outLen * this.concealingMinTimeoutRatio);
