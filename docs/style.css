@@ -579,6 +579,34 @@ select {
   display: block;
 }
 
+/* Wraps a .spectrogram-canvas with its own .spectrogram-axis-canvas right
+   below it - keeps the two stacked while .spectrogram-row's own flex row
+   still lays the label out beside the pair. */
+.spectrogram-canvas-stack {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 2px;
+}
+
+/* Static "seconds ago" tick ruler (see spectrogram.js's drawSpectrogramAxis)
+   - its own separate canvas, never touched by SpectrogramView's scrolling
+   draw calls, which is what keeps its ticks fixed in place while the
+   spectrogram above it keeps scrolling. Transparent background (unlike
+   .spectrogram-canvas above) so it just reads as part of the panel. */
+.spectrogram-axis-canvas {
+  flex: none;
+  display: block;
+}
+
+/* Only the bottom-most currently-visible spectrogram row keeps its tick
+   ruler shown - see main.js's updateSpectrogramAxisVisibility - since all
+   rows share the exact same ruler (same totalSeconds/intervals), showing
+   it on every row would just repeat the same labels for no benefit. */
+.spectrogram-axis-canvas.is-hidden {
+  display: none;
+}
+
 .spectrogram-hint {
   font-size: 0.75rem;
   color: #6b7280;

@@ -11,7 +11,7 @@
 import { applyFade } from './audio-utils.js';
 import { DENOISER_MODEL_PATHS } from './denoiser-models.js';
 import { installDebugLogRelay } from './debug-log.js';
-import { SpectrogramView } from './spectrogram.js';
+import { SpectrogramView, drawSpectrogramAxis } from './spectrogram.js';
 import { RECORDED_NOISE_COLORS } from './recorded-noise-colors.js';
 
 // Set by debug.html (never by index.html) before this module loads. Gates
@@ -49,6 +49,14 @@ const AEC_CAPTURE_SUBDIVISIONS = 5;
 // Worker still produces one new column per chunk either way regardless
 // of this value.
 const SPECTROGRAM_TARGET_SECONDS = 2;
+// Spacing between each labeled/unlabeled tick on the axis ruler below
+// every spectrogram (see spectrogram.js's drawSpectrogramAxis) - purely a
+// labeling-density choice, independent of SPECTROGRAM_TARGET_SECONDS
+// itself. Minor ticks are the finer 100ms ruler marks (unlabeled, just
+// for reading small gaps like onset latency by eye); major ticks are the
+// labeled "-Ns" ticks.
+const SPECTROGRAM_TICK_INTERVAL_SECONDS = 0.5;
+const SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS = 0.1;
 
 // "Ping" test tone - same constants as amods.gui (PING_FREQUENCY_HZ etc.).
 const PING_FREQUENCY_HZ = 440.0;
@@ -130,9 +138,13 @@ const els = {
   vizEnabledToggle: document.getElementById('viz-enabled-toggle'),
   debugEnabledToggle: document.getElementById('debug-enabled-toggle'),
   specMicCanvas: document.getElementById('spec-mic'),
+  specMicAxisCanvas: document.getElementById('spec-mic-axis'),
   specMicAecCanvas: document.getElementById('spec-mic-aec'),
+  specMicAecAxisCanvas: document.getElementById('spec-mic-aec-axis'),
   specConcealerCanvas: document.getElementById('spec-concealer'),
+  specConcealerAxisCanvas: document.getElementById('spec-concealer-axis'),
   specNoiseCanvas: document.getElementById('spec-noise'),
+  specNoiseAxisCanvas: document.getElementById('spec-noise-axis'),
   vizRtVad: document.getElementById('viz-rt-vad'),
   vizSelection: document.getElementById('viz-selection'),
   vizSelectionDot: document.getElementById('viz-selection-dot'),
@@ -163,6 +175,20 @@ const specViews = DEBUG_MODE && els.specMicCanvas
       noise: new SpectrogramView(els.specNoiseCanvas),
     }
   : null;
+
+// Rows in their actual top-to-bottom DOM order - feeds
+// updateSpectrogramAxisVisibility below, which keeps the tick ruler shown
+// on only whichever of these is currently the bottom-most VISIBLE row
+// (they'd all show the exact same ruler otherwise, since every row shares
+// the same totalSeconds/intervals).
+const specAxisRows = specViews
+  ? [
+      { row: els.specMicCanvas.closest('.spectrogram-row'), axis: els.specMicAxisCanvas },
+      { row: els.specMicAecCanvas ? els.specMicAecCanvas.closest('.spectrogram-row') : null, axis: els.specMicAecAxisCanvas },
+      { row: els.specConcealerCanvas.closest('.spectrogram-row'), axis: els.specConcealerAxisCanvas },
+      { row: els.specNoiseCanvas.closest('.spectrogram-row'), axis: els.specNoiseAxisCanvas },
+    ]
+  : [];
 
 let audioContext = null; // the real session's AudioContext (Start/Stop)
 let micStream = null;
@@ -633,6 +659,13 @@ async function ensureEngine() {
     if (specViews.micAec) specViews.micAec.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
     specViews.concealer.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
     specViews.noise.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
+    // Drawn once here, not per-chunk like pushColumn above - see
+    // drawSpectrogramAxis's own comment for why that's what keeps these
+    // ticks fixed in place while the spectrogram above them scrolls.
+    if (els.specMicAxisCanvas) drawSpectrogramAxis(els.specMicAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
+    if (els.specMicAecAxisCanvas) drawSpectrogramAxis(els.specMicAecAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
+    if (els.specConcealerAxisCanvas) drawSpectrogramAxis(els.specConcealerAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
+    if (els.specNoiseAxisCanvas) drawSpectrogramAxis(els.specNoiseAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
   }
 
   // Fixed for the session, same as the rest of "Speaker mode" (see
@@ -1938,6 +1971,7 @@ function updateConcealerDependentVisibility() {
   document.querySelectorAll('.concealer-dependent').forEach((el) => {
     el.classList.toggle('is-hidden', !enabled);
   });
+  updateSpectrogramAxisVisibility();
 }
 
 function updateNoiseDependentVisibility() {
@@ -1945,6 +1979,24 @@ function updateNoiseDependentVisibility() {
   document.querySelectorAll('.noise-dependent').forEach((el) => {
     el.classList.toggle('is-hidden', !enabled);
   });
+  updateSpectrogramAxisVisibility();
+}
+
+// Keeps the tick ruler (see spectrogram.js's drawSpectrogramAxis) shown on
+// only the bottom-most row that's actually visible right now, among
+// specAxisRows' own top-to-bottom order - re-run from every visibility
+// toggle that could change which row that is (concealer/noise/speaker-mode/
+// viz master toggles below). row.offsetParent === null is the standard
+// cheap way to ask "is this hidden by itself or any ancestor's display:
+// none" without walking the ancestor chain by hand.
+function updateSpectrogramAxisVisibility() {
+  let lastVisibleAxis = null;
+  for (const { row, axis } of specAxisRows) {
+    if (!row || !axis) continue;
+    if (row.offsetParent !== null) lastVisibleAxis = axis;
+    axis.classList.add('is-hidden');
+  }
+  if (lastVisibleAxis) lastVisibleAxis.classList.remove('is-hidden');
 }
 
 // The "Visualization" panel's own master toggle (debug.html only -
@@ -1958,6 +2010,7 @@ function updateVizDependentVisibility() {
   document.querySelectorAll('.viz-dependent').forEach((el) => {
     el.classList.toggle('is-hidden', !enabled);
   });
+  updateSpectrogramAxisVisibility();
 }
 
 // The "Debug" panel's own master toggle (debug.html only, same reasoning
@@ -1980,6 +2033,7 @@ function updateSpeakerModeDependentVisibility() {
   document.querySelectorAll('.speaker-mode-dependent').forEach((el) => {
     el.classList.toggle('is-hidden', !enabled);
   });
+  updateSpectrogramAxisVisibility();
 }
 
 updateConcealerDependentVisibility();

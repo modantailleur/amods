@@ -211,3 +211,70 @@ export class SpectrogramView {
     }
   }
 }
+
+const AXIS_TICK_COLOR = '#6b7280'; // same muted gray as .spectrogram-label in style.css
+const AXIS_MAJOR_TICK_HEIGHT = 4; // px of vertical tick mark above each labeled tick
+const AXIS_MINOR_TICK_HEIGHT = 2; // shorter, unlabeled in-between ticks - see minorIntervalSeconds
+const AXIS_FONT = '10px sans-serif';
+
+/**
+ * Draws a static "seconds ago" tick ruler onto `canvas` (expected to be a
+ * separate .spectrogram-axis-canvas sitting right below a SpectrogramView's
+ * own canvas - see debug.html/style.css's .spectrogram-canvas-stack) for a
+ * display that always shows the most recent `totalSeconds` of audio across
+ * its full width (see SpectrogramView.setTimeScale) - the right edge is
+ * always "now" (0s ago), the left edge is always `totalSeconds` ago,
+ * regardless of how long the session has been scrolling. Call this ONCE,
+ * whenever totalSeconds/the canvas width is established (see main.js's
+ * ensureEngine) - unlike SpectrogramView.pushColumn, nothing here ever
+ * redraws per-chunk, which is exactly what keeps these ticks fixed in
+ * place while the spectrogram above it keeps scrolling underneath them.
+ *
+ * Minor ticks (every minorIntervalSeconds) are shorter and unlabeled -
+ * just a finer visual ruler to read small gaps (e.g. the mic-to-concealer
+ * onset latency) against, without cluttering the ruler with a label every
+ * 100ms. Major ticks (every majorIntervalSeconds, expected to be an exact
+ * multiple of minorIntervalSeconds) are taller and labeled, drawn on top of
+ * whichever minor tick lands at the same position.
+ */
+export function drawSpectrogramAxis(canvas, totalSeconds, majorIntervalSeconds = 0.5, minorIntervalSeconds = 0.1) {
+  const ctx = canvas.getContext('2d');
+  const { width, height } = canvas;
+  ctx.clearRect(0, 0, width, height);
+  ctx.strokeStyle = AXIS_TICK_COLOR;
+  ctx.fillStyle = AXIS_TICK_COLOR;
+  ctx.font = AXIS_FONT;
+  ctx.lineWidth = 1;
+
+  // Lines are stroked at lineX + 0.5 for crisp 1px rendering (standard
+  // canvas half-pixel offset trick) - clamping lineX to width-1 keeps the
+  // rightmost ("now") tick's stroke from landing at width+0.5, entirely
+  // outside the canvas' visible pixels, which would otherwise make it
+  // silently disappear.
+  const minorTickCount = Math.round(totalSeconds / minorIntervalSeconds);
+  for (let i = 0; i <= minorTickCount; i++) {
+    const x = (i / minorTickCount) * width;
+    const lineX = Math.min(x, width - 1);
+    ctx.beginPath();
+    ctx.moveTo(lineX + 0.5, 0);
+    ctx.lineTo(lineX + 0.5, AXIS_MINOR_TICK_HEIGHT);
+    ctx.stroke();
+  }
+
+  const majorTickCount = Math.round(totalSeconds / majorIntervalSeconds);
+  for (let i = 0; i <= majorTickCount; i++) {
+    const secondsAgo = totalSeconds - i * majorIntervalSeconds;
+    const x = (i / majorTickCount) * width;
+    const lineX = Math.min(x, width - 1);
+    ctx.beginPath();
+    ctx.moveTo(lineX + 0.5, 0);
+    ctx.lineTo(lineX + 0.5, AXIS_MAJOR_TICK_HEIGHT);
+    ctx.stroke();
+
+    const label = secondsAgo <= 1e-9 ? '0s' : `-${Math.round(secondsAgo * 10) / 10}s`;
+    // Edge ticks' labels would otherwise be clipped by the canvas bounds
+    // under the default centered alignment - align them inward instead.
+    ctx.textAlign = i === 0 ? 'left' : i === majorTickCount ? 'right' : 'center';
+    ctx.fillText(label, x, height - 2);
+  }
+}

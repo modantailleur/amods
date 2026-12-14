@@ -225,19 +225,31 @@
       <div class="spectrogram-group">
         <div class="spectrogram-row">
           <span class="spectrogram-label">Source</span>
-          <canvas id="spec-mic" class="spectrogram-canvas" width="280" height="90"></canvas>
+          <div class="spectrogram-canvas-stack">
+            <canvas id="spec-mic" class="spectrogram-canvas" width="280" height="90"></canvas>
+            <canvas id="spec-mic-axis" class="spectrogram-axis-canvas" width="280" height="16"></canvas>
+          </div>
         </div>
         <div class="spectrogram-row speaker-mode-dependent">
           <span class="spectrogram-label">Source (echo-canceled)</span>
-          <canvas id="spec-mic-aec" class="spectrogram-canvas" width="280" height="90"></canvas>
+          <div class="spectrogram-canvas-stack">
+            <canvas id="spec-mic-aec" class="spectrogram-canvas" width="280" height="90"></canvas>
+            <canvas id="spec-mic-aec-axis" class="spectrogram-axis-canvas" width="280" height="16"></canvas>
+          </div>
         </div>
         <div class="spectrogram-row concealer-dependent">
           <span class="spectrogram-label">Concealer</span>
-          <canvas id="spec-concealer" class="spectrogram-canvas" width="280" height="90"></canvas>
+          <div class="spectrogram-canvas-stack">
+            <canvas id="spec-concealer" class="spectrogram-canvas" width="280" height="90"></canvas>
+            <canvas id="spec-concealer-axis" class="spectrogram-axis-canvas" width="280" height="16"></canvas>
+          </div>
         </div>
         <div class="spectrogram-row noise-dependent">
           <span class="spectrogram-label">Noise</span>
-          <canvas id="spec-noise" class="spectrogram-canvas" width="280" height="90"></canvas>
+          <div class="spectrogram-canvas-stack">
+            <canvas id="spec-noise" class="spectrogram-canvas" width="280" height="90"></canvas>
+            <canvas id="spec-noise-axis" class="spectrogram-axis-canvas" width="280" height="16"></canvas>
+          </div>
         </div>
       </div>
 
