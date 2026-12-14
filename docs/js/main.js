@@ -700,9 +700,13 @@ async function ensureEngine() {
     } else if (msg.type === 'specFrame' && specViews) {
       // Same "every chunk, not gated on paused" reasoning as rtVad above -
       // drainQueue stops producing these on its own once paused.
+      // msg.onset (see worker-engine.js's drainQueue/stream.js's
+      // concealerOnset) - only the "Concealer" row gets the vertical
+      // marker, since that's the one row where "a concealer was just
+      // sent" is itself the event being marked.
       specViews.mic.pushColumn(msg.mic);
       if (specViews.micAec && msg.micAec) specViews.micAec.pushColumn(msg.micAec);
-      specViews.concealer.pushColumn(msg.concealer);
+      specViews.concealer.pushColumn(msg.concealer, msg.onset);
       specViews.noise.pushColumn(msg.noise);
     }
   };

@@ -469,7 +469,7 @@ async function drainQueue() {
   if (!item) return;
   processing = true;
   try {
-    let { playMix, micBlock, micAecBlock, concealerBlock, noiseBlock } = await stream.processChunk(item.raw, item.cancelled);
+    let { playMix, micBlock, micAecBlock, concealerBlock, noiseBlock, concealerOnset } = await stream.processChunk(item.raw, item.cancelled);
     // Debug-visualization only - sent every chunk (~50ms), unconditionally
     // (not gated on staleMs below - that only decides whether THIS chunk's
     // audio is still worth playing, not whether the dot's state is still
@@ -489,7 +489,12 @@ async function drainQueue() {
       const concealerCol = specAnalyzers.concealer.computeColumn();
       const noise = specAnalyzers.noise.computeColumn();
       const transfer = [mic.buffer, concealerCol.buffer, noise.buffer];
-      const msg = { type: 'specFrame', mic, concealer: concealerCol, noise };
+      // onset: true on the single chunk where a freshly-picked concealer
+      // clip starts actually being mixed in (see stream.js's own
+      // concealerOnset comment) - drawn as a vertical marker across every
+      // spectrogram row in main.js so the mic-to-concealer gap (real
+      // end-to-end latency) is visible directly, not just inferred.
+      const msg = { type: 'specFrame', mic, concealer: concealerCol, noise, onset: Boolean(concealerOnset) };
       // micAec: genuinely distinct data from mic above (the actual AEC3-
       // processed signal, not a duplicate) - only exists while Speaker mode
       // is on (see createSpecAnalyzers' own comment).

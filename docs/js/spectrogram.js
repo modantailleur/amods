@@ -32,6 +32,13 @@ const MAX_DISPLAY_HZ = 8000;
 const DB_FLOOR = -70;
 const DB_CEIL = 15;
 
+// Vertical "concealer sent" marker color (see pushColumn's markOnset param)
+// - picked to stand out against every stop in the magma colormap below
+// (which never goes anywhere near pure cyan), so it reads clearly
+// regardless of what's playing underneath it.
+const ONSET_LINE_COLOR = '#00e5ff';
+const ONSET_LINE_WIDTH = 2;
+
 /**
  * Worker-side: maintains a rolling FFT_SIZE-sample buffer per track,
  * producing one log-mel column (Float32Array of length displayBins,
@@ -156,8 +163,16 @@ export class SpectrogramView {
     this._shiftAccumulator = 0;
   }
 
-  /** column: Float32Array of normalized [0,1] magnitudes, index 0 = lowest frequency, length === this.height. */
-  pushColumn(column) {
+  /**
+   * column: Float32Array of normalized [0,1] magnitudes, index 0 = lowest
+   * frequency, length === this.height. markOnset: when true, draws a thin
+   * vertical ONSET_LINE_COLOR line over the leading edge of the newly
+   * pushed data (see worker-engine.js's 'specFrame'/concealerOnset, and
+   * main.js's specFrame handler for which row actually passes this) - a
+   * fixed pixel width regardless of columnWidth, so it stays a crisp,
+   * readable marker even when columnWidth is sub-pixel.
+   */
+  pushColumn(column, markOnset = false) {
     this._shiftAccumulator += this.columnWidth;
     const shiftPx = Math.min(this.width, Math.max(1, Math.round(this._shiftAccumulator)));
     this._shiftAccumulator -= shiftPx;
@@ -189,5 +204,10 @@ export class SpectrogramView {
       }
     }
     this.ctx.putImageData(imgData, this.width - shiftPx, 0);
+
+    if (markOnset) {
+      this.ctx.fillStyle = ONSET_LINE_COLOR;
+      this.ctx.fillRect(this.width - shiftPx, 0, Math.min(ONSET_LINE_WIDTH, shiftPx), this.height);
+    }
   }
 }

@@ -335,7 +335,7 @@ export class ConcealerStream {
    * echo, the concealer might store it into memory or trigger MORE output
    * in response to hearing itself - a recursive content feedback loop, a
    * bigger problem than simple audible howling alone.
-   * Returns { playMix, recMix: Float32Array (mono), voiceName: string, micBlock, micAecBlock (null unless Speaker mode is on), concealerBlock, noiseBlock: Float32Array (mono, unmixed per-track signals) }.
+   * Returns { playMix, recMix: Float32Array (mono), voiceName: string, concealerOnset: boolean, micBlock, micAecBlock (null unless Speaker mode is on), concealerBlock, noiseBlock: Float32Array (mono, unmixed per-track signals) }.
    * The caller (worker-engine.js) is responsible for recording/tiling to
    * channels_out and for anything Stream.py's record_mode handled - this
    * port has no on-disk recording (no filesystem in a browser tab the way
@@ -394,6 +394,12 @@ export class ConcealerStream {
     }
 
     let voiceName = '';
+    // True only on the single chunk where a freshly-picked concealer clip
+    // starts actually being mixed into pendingConc (not just selected -
+    // see the _concealerShouldAllowOutput() gate below) - debug.html's
+    // "Visualization" spectrograms use this to draw a latency marker (see
+    // worker-engine.js's drainQueue/main.js's specFrame handler).
+    let concealerOnset = false;
     // Everything in this block - sourceVad inference, GranSpeechMask's own
     // memory-growth/VAD/denoiser work, the concealer-selection search -
     // is skipped entirely while Concealer is disabled (see
@@ -420,6 +426,7 @@ export class ConcealerStream {
         // this only gates whether it's actually audible this time, at its
         // normal, unmodified volume whenever it is.
         if (concealerAudio && this._concealerShouldAllowOutput()) {
+          concealerOnset = true;
           const mult = this.streamConfig.conc_multiplier;
           for (let i = 0; i < concealerAudio.length && i < this.pendingConc.length; i++) {
             this.pendingConc[i] += concealerAudio[i] * mult;
@@ -603,6 +610,7 @@ export class ConcealerStream {
       playMix,
       recMix,
       voiceName,
+      concealerOnset,
       micBlock: x,
       micAecBlock: this.echoCanceller ? cancelledX : null,
       concealerBlock: concBlock,
