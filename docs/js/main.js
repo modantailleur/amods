@@ -99,6 +99,7 @@ const els = {
   concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
   concealerEchoDelay: document.getElementById('concealer-echo-delay'),
   concealerEchoDelayValue: document.getElementById('concealer-echo-delay-value'),
+  concealerSeriesStartToggle: document.getElementById('concealer-series-start-toggle'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
   noiseEnabledToggle: document.getElementById('noise-enabled-toggle'),
@@ -153,6 +154,7 @@ const els = {
   vizCandidates: document.getElementById('viz-candidates'),
   vizMemoryDots: document.getElementById('viz-memory-dots'),
   vizMemoryCount: document.getElementById('viz-memory-count'),
+  vizMemorySeriesStartToggle: document.getElementById('viz-memory-series-start-toggle'),
 };
 
 // debug.html's "Visualization" spectrograms - index.html has no canvases
@@ -733,13 +735,16 @@ async function ensureEngine() {
     } else if (msg.type === 'specFrame' && specViews) {
       // Same "every chunk, not gated on paused" reasoning as rtVad above -
       // drainQueue stops producing these on its own once paused.
-      // msg.onset (see worker-engine.js's drainQueue/stream.js's
-      // concealerOnset) - only the "Concealer" row gets the vertical
-      // marker, since that's the one row where "a concealer was just
-      // sent" is itself the event being marked.
+      // msg.onset/msg.seriesStart (see worker-engine.js's drainQueue/
+      // stream.js's concealerOnset/concealerSeriesStart) - only the
+      // "Concealer" row gets the vertical marker, since that's the one
+      // row where "a concealer was just sent" is itself the event being
+      // marked. seriesStart draws in a different color (see
+      // spectrogram.js's SpectrogramView.pushColumn) so a series boundary
+      // reads differently from a mid-series continuation at a glance.
       specViews.mic.pushColumn(msg.mic);
       if (specViews.micAec && msg.micAec) specViews.micAec.pushColumn(msg.micAec);
-      specViews.concealer.pushColumn(msg.concealer, msg.onset);
+      specViews.concealer.pushColumn(msg.concealer, { onset: msg.onset, seriesStart: msg.seriesStart });
       specViews.noise.pushColumn(msg.noise);
     }
   };
@@ -824,6 +829,11 @@ async function ensureEngine() {
       // strategy defaults above.
       concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
       concealerEchoDelaySeconds: els.concealerEchoDelay ? parseFloat(els.concealerEchoDelay.value) : 0.3,
+      // "Peak-first alignment" checkbox (debug.html only - see
+      // granspeechmask.js's pendingSeriesStart/getConcealer) - null-safe
+      // like concealerRankDecay above. Off by default - an explicit opt-in
+      // A/B toggle to test its effect, not a tuned production default.
+      concealerSeriesStartEnabled: Boolean(els.concealerSeriesStartToggle && els.concealerSeriesStartToggle.checked),
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.
@@ -1502,7 +1512,8 @@ if (DEBUG_MODE && els.vizMemoryDots) {
   els.vizMemoryDots.addEventListener('click', (event) => {
     const dot = event.target.closest('[data-mem-index]');
     if (!dot || !worker) return;
-    worker.postMessage({ type: 'debugPlayMemoryClip', index: Number(dot.dataset.memIndex) });
+    const seriesStart = Boolean(els.vizMemorySeriesStartToggle && els.vizMemorySeriesStartToggle.checked);
+    worker.postMessage({ type: 'debugPlayMemoryClip', index: Number(dot.dataset.memIndex), seriesStart });
   });
 }
 
@@ -1826,6 +1837,18 @@ if (DEBUG_MODE && els.concealerEchoDelay) {
   els.concealerEchoDelay.addEventListener('input', () => {
     els.concealerEchoDelayValue.textContent = els.concealerEchoDelay.value;
     if (worker && running) worker.postMessage({ type: 'setConcealerEchoDelay', value: parseFloat(els.concealerEchoDelay.value) });
+  });
+}
+
+// "Peak-first alignment" checkbox - debug.html only (see
+// granspeechmask.js's pendingSeriesStart/getConcealer). Off by default -
+// an explicit opt-in A/B toggle to test its effect on perceived masking
+// latency, not a tuned production default like the controls above.
+if (DEBUG_MODE && els.concealerSeriesStartToggle) {
+  els.concealerSeriesStartToggle.addEventListener('change', () => {
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerSeriesStartEnabled', value: els.concealerSeriesStartToggle.checked });
+    }
   });
 }
 

@@ -181,6 +181,11 @@ async function init(cfg) {
     // 'setConcealerBedRatio' below. Defaults to 0.3 - see
     // concealer_bed_strategy just above.
     concealer_bed_ratio: cfg.concealerBedRatio ?? 0.3,
+    // "Peak-first alignment" checkbox (debug.html only -
+    // see granspeechmask.js's pendingSeriesStart/getConcealer) - live-
+    // tunable via 'setConcealerSeriesStartEnabled' below. Off by default -
+    // an explicit opt-in A/B toggle, not a tuned production default.
+    concealer_series_start_enabled: cfg.concealerSeriesStartEnabled ?? false,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
@@ -469,7 +474,7 @@ async function drainQueue() {
   if (!item) return;
   processing = true;
   try {
-    let { playMix, micBlock, micAecBlock, concealerBlock, noiseBlock, concealerOnset } = await stream.processChunk(item.raw, item.cancelled);
+    let { playMix, micBlock, micAecBlock, concealerBlock, noiseBlock, concealerOnset, concealerSeriesStart } = await stream.processChunk(item.raw, item.cancelled);
     // Debug-visualization only - sent every chunk (~50ms), unconditionally
     // (not gated on staleMs below - that only decides whether THIS chunk's
     // audio is still worth playing, not whether the dot's state is still
@@ -491,10 +496,13 @@ async function drainQueue() {
       const transfer = [mic.buffer, concealerCol.buffer, noise.buffer];
       // onset: true on the single chunk where a freshly-picked concealer
       // clip starts actually being mixed in (see stream.js's own
-      // concealerOnset comment) - drawn as a vertical marker across every
-      // spectrogram row in main.js so the mic-to-concealer gap (real
-      // end-to-end latency) is visible directly, not just inferred.
-      const msg = { type: 'specFrame', mic, concealer: concealerCol, noise, onset: Boolean(concealerOnset) };
+      // concealerOnset comment) - drawn as a vertical marker on the
+      // "Concealer" row in main.js. seriesStart: true alongside onset, but
+      // only when that pick was also the first concealer of a series (see
+      // stream.js's own concealerSeriesStart comment) - drawn as a
+      // DIFFERENT-colored marker, so a series boundary reads differently
+      // from a mid-series continuation at a glance.
+      const msg = { type: 'specFrame', mic, concealer: concealerCol, noise, onset: Boolean(concealerOnset), seriesStart: Boolean(concealerSeriesStart) };
       // micAec: genuinely distinct data from mic above (the actual AEC3-
       // processed signal, not a duplicate) - only exists while Speaker mode
       // is on (see createSpecAnalyzers' own comment).
@@ -629,6 +637,13 @@ self.onmessage = (event) => {
       // live-read treatment as the setters above.
       if (concealer) concealer.bedRatio = msg.value;
       break;
+    case 'setConcealerSeriesStartEnabled':
+      // "Peak-first alignment" checkbox (debug.html only -
+      // see granspeechmask.js's pendingSeriesStart/getConcealer) - read
+      // live inside getConcealer() the next time a series actually starts,
+      // same reasoning as the setters above.
+      if (concealer) concealer.seriesStartEnabled = msg.value;
+      break;
     case 'setConcealerEchoDecay':
       // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-
       // echo.js) - read fresh on every ConcealerEcho.process() call inside
@@ -728,10 +743,15 @@ self.onmessage = (event) => {
       // debug.html's click handler, never by index.html, but harmless
       // either way: a stale/out-of-range index (e.g. the entry got evicted
       // between the click and this message arriving) just finds nothing and
-      // silently does nothing.
+      // silently does nothing. msg.seriesStart (from the queue's own
+      // "Peak-first preview" checkbox) previews the entry's
+      // rotated seriesStartClip instead - falls back to the normal clip if
+      // missing, same as getConcealer's own useSeriesStart fallback, for
+      // entries loaded via 'loadMemory' from before this feature existed.
       const entry = concealer && concealer.memory[msg.index];
       if (entry) {
-        const clipCopy = Float32Array.from(entry.clip); // defensive copy - postMessage's transfer list would otherwise detach the actual stored clip's buffer
+        const source = msg.seriesStart && entry.seriesStartClip ? entry.seriesStartClip : entry.clip;
+        const clipCopy = Float32Array.from(source); // defensive copy - postMessage's transfer list would otherwise detach the actual stored clip's buffer
         postMessage({ type: 'debugMemoryClip', clip: clipCopy, sr }, [clipCopy.buffer]);
       }
       break;

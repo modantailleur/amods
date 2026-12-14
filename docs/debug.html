@@ -115,6 +115,9 @@
           <span id="concealer-echo-delay-value" class="value">0.3</span>
         </div>
         <div class="row">
+          <label><input type="checkbox" id="concealer-series-start-toggle" /> Peak-first alignment</label>
+        </div>
+        <div class="row">
           <label><input type="checkbox" id="prefill-memory-toggle" checked /> Start from pre-filled queue</label>
         </div>
       </section>
@@ -277,7 +280,9 @@
       </div>
 
       <div class="viz-branch concealer-dependent">
-        <h3>Memory queue <span class="viz-branch-note">(oldest → newest)</span> <span id="viz-memory-count" class="viz-branch-note"></span></h3>
+        <h3>Memory queue <span class="viz-branch-note">(oldest → newest)</span> <span id="viz-memory-count" class="viz-branch-note"></span>
+          <label class="viz-branch-note viz-memory-preview-toggle"><input type="checkbox" id="viz-memory-series-start-toggle" /> Peak-first preview</label>
+        </h3>
         <div class="viz-dots viz-dots-wrap" id="viz-memory-dots"></div>
       </div>
 

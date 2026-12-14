@@ -32,11 +32,17 @@ const MAX_DISPLAY_HZ = 8000;
 const DB_FLOOR = -70;
 const DB_CEIL = 15;
 
-// Vertical "concealer sent" marker color (see pushColumn's markOnset param)
-// - picked to stand out against every stop in the magma colormap below
-// (which never goes anywhere near pure cyan), so it reads clearly
-// regardless of what's playing underneath it.
+// Vertical "concealer sent" marker colors (see pushColumn's onset/
+// seriesStart params) - picked to stand out against every stop in the
+// magma colormap below (which never goes anywhere near pure cyan or
+// green), and to clearly read as different from EACH OTHER too: a plain
+// onset (ONSET_LINE_COLOR) marks any freshly-picked concealer, a series
+// start (SERIES_START_LINE_COLOR) marks specifically the first concealer
+// since real silence (see granspeechmask.js's pendingSeriesStart) - every
+// series start is also a plain onset, so seriesStart takes priority when
+// pushColumn's caller passes both.
 const ONSET_LINE_COLOR = '#00e5ff';
+const SERIES_START_LINE_COLOR = '#39ff14';
 const ONSET_LINE_WIDTH = 2;
 
 /**
@@ -165,14 +171,16 @@ export class SpectrogramView {
 
   /**
    * column: Float32Array of normalized [0,1] magnitudes, index 0 = lowest
-   * frequency, length === this.height. markOnset: when true, draws a thin
-   * vertical ONSET_LINE_COLOR line over the leading edge of the newly
-   * pushed data (see worker-engine.js's 'specFrame'/concealerOnset, and
-   * main.js's specFrame handler for which row actually passes this) - a
-   * fixed pixel width regardless of columnWidth, so it stays a crisp,
-   * readable marker even when columnWidth is sub-pixel.
+   * frequency, length === this.height. onset/seriesStart: when either is
+   * true, draws a thin vertical line (ONSET_LINE_COLOR or, if seriesStart,
+   * SERIES_START_LINE_COLOR instead) over the leading edge of the newly
+   * pushed data (see worker-engine.js's 'specFrame'/concealerOnset+
+   * concealerSeriesStart, and main.js's specFrame handler for which row
+   * actually passes these) - a fixed pixel width regardless of
+   * columnWidth, so it stays a crisp, readable marker even when
+   * columnWidth is sub-pixel.
    */
-  pushColumn(column, markOnset = false) {
+  pushColumn(column, { onset = false, seriesStart = false } = {}) {
     this._shiftAccumulator += this.columnWidth;
     const shiftPx = Math.min(this.width, Math.max(1, Math.round(this._shiftAccumulator)));
     this._shiftAccumulator -= shiftPx;
@@ -205,7 +213,10 @@ export class SpectrogramView {
     }
     this.ctx.putImageData(imgData, this.width - shiftPx, 0);
 
-    if (markOnset) {
+    if (seriesStart) {
+      this.ctx.fillStyle = SERIES_START_LINE_COLOR;
+      this.ctx.fillRect(this.width - shiftPx, 0, Math.min(ONSET_LINE_WIDTH, shiftPx), this.height);
+    } else if (onset) {
       this.ctx.fillStyle = ONSET_LINE_COLOR;
       this.ctx.fillRect(this.width - shiftPx, 0, Math.min(ONSET_LINE_WIDTH, shiftPx), this.height);
     }

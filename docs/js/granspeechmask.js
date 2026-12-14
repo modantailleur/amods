@@ -12,11 +12,22 @@
 // If either is ever wanted for the web build, port them from
 // src/amods/models/adversary.py and base.py's
 // _compute_swap_marginal_gain/_compute_correlation_matrix at that point.
-import { applyFade } from './audio-utils.js';
+import { applyFade, applyFadeIn, applyFadeOut } from './audio-utils.js';
 import { featureExtractor } from './mel.js';
 import { deEss } from './deesser.js';
 import { applyConcealingNoise } from './concealer-noise.js';
 import { applyKWeighting } from './k-weighting.js';
+import { findMaxEnergyIndex, rotateToIndex } from './series-start.js';
+
+// "First concealer of series" (see getConcealer's own pendingSeriesStart
+// comment) - the fixed fade-in length used ONLY for that alternate clip,
+// deliberately NOT tied to fadeDuration/"Concealing smoothness" (a long
+// smoothness-controlled fade-in would undercut the whole point of moving
+// the clip's peak energy to sample 0), and the total width of the
+// click-removing crossfade at the rotation's own internal seam (see
+// series-start.js's rotateToIndex).
+const SERIES_START_FADE_IN_MS = 10;
+const SERIES_START_JUNCTION_FADE_MS = 10;
 
 const GATE_WINDOW_MS = 20;
 const GATE_RELATIVE_THRESHOLD_DB = -20;
@@ -206,11 +217,18 @@ export class GranSpeechMask {
     // rankWeightDb above, just for a plain two-way split instead of N
     // ranks.
     this.bedRatioDb = config.concealer_bed_ratio_db ?? 36;
+    // "Peak-first alignment" checkbox (debug.html only) -
+    // see getConcealer's own pendingSeriesStart comment for the full
+    // picture. Off by default - this is an explicit opt-in A/B toggle to
+    // test its effect on perceived masking latency, not a tuned
+    // production default like the knobs above. Live-tunable via
+    // worker-engine.js's 'setConcealerSeriesStartEnabled'.
+    this.seriesStartEnabled = config.concealer_series_start_enabled ?? false;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
 
-    this.memory = []; // [{clip: Float32Array, feat: Float64Array, cooldown: number, voiceName: string}]
+    this.memory = []; // [{clip: Float32Array, feat: Float64Array, cooldown: number, voiceName: string, seriesStartClip: Float32Array, seriesStartFeat: Float64Array}]
     this.pendingVoice = []; // rolling window, plain array of samples (see module docstring in the .py for why streaming mode never clears this)
     this.pendingVoiceMaxDuration = 2; // seconds
     this.nConcealerBeforeDenoise = Math.ceil(this.pendingVoiceMaxDuration / this.concealerDuration);
@@ -219,6 +237,14 @@ export class GranSpeechMask {
     this.stopProcessing = false;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    // True exactly while the NEXT successful getConcealer pick would be the
+    // first one since the last real silence - see refresh() below (real
+    // silence is the only thing that sets this back to true) and
+    // getConcealer (which consumes/clears it the moment it's used). Stays
+    // true here and in refresh()/releaseMemory() regardless of
+    // seriesStartEnabled, so the series boundary itself is always tracked
+    // correctly even while the feature is toggled off.
+    this.pendingSeriesStart = true;
     // JS-port-only divergence from upstream amods (see the .py's own
     // new_voice_since_feed, which instead requires pendingVoiceMaxDuration
     // worth of CUMULATIVE voice-active audio - possibly spread across
@@ -334,6 +360,7 @@ export class GranSpeechMask {
     this.stopProcessing = false;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    this.pendingSeriesStart = true;
     this.pendingSpeechActive = false;
     this.pendingSpeechSamples = 0;
     this.freshOnsetDuringFeed = false;
@@ -466,6 +493,10 @@ export class GranSpeechMask {
     if (this.freshOnsetDuringFeed) this.freshOnsetSamples += x.length;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    // Real silence breaks the series - the next successful pick after this
+    // is "first of series" again (see this.pendingSeriesStart's own
+    // constructor comment).
+    this.pendingSeriesStart = true;
   }
 
   /**
@@ -569,6 +600,12 @@ export class GranSpeechMask {
       const base = Math.floor(y.length / n);
       const remainder = y.length % n;
       const fadeSize = Math.max(Math.trunc(this.sr * this.fadeDuration), Math.trunc(this.sr / 100)); // min 10ms
+      // "First concealer of series" clip - computed unconditionally
+      // (regardless of seriesStartEnabled) so flipping that checkbox on
+      // mid-session takes effect immediately against whatever's already in
+      // memory, rather than only against clips fed afterward.
+      const seriesStartFadeInSize = Math.max(1, Math.trunc((this.sr * SERIES_START_FADE_IN_MS) / 1000));
+      const seriesStartJunctionFadeSize = Math.max(1, Math.trunc((this.sr * SERIES_START_JUNCTION_FADE_MS) / 1000));
 
       const candidateResults = [];
       const memVadStartedAt = performance.now(); // debug-visualization only - see debugSnapshot()
@@ -594,7 +631,39 @@ export class GranSpeechMask {
           // the VAD decision above (which still sees the clean, unblurred
           // clip) - see concealer-noise.js.
           const stored = this.concealingNoise > 0 ? applyConcealingNoise(clip, this.sr, this.concealingNoise) : clip;
-          newMemory.push({ clip: Float32Array.from(stored), feat, cooldown: 0, voiceName });
+
+          // "First concealer of series" alternate representation of this
+          // SAME clip (see series-start.js's own header for the full
+          // rationale) - found/rotated against the denoised segment (what
+          // actually gets played), reusing the exact seam-crossfade logic
+          // described there.
+          const denoisedSegment = denoised.subarray(start, end);
+          const peakIdx = findMaxEnergyIndex(denoisedSegment, this.sr, { fadeSamples: seriesStartJunctionFadeSize });
+          const seriesStartRotated = rotateToIndex(denoisedSegment, peakIdx, seriesStartJunctionFadeSize);
+          // Dissymmetric on purpose (see this file's own SERIES_START_FADE_IN_MS
+          // comment) - a fixed 10ms fade-in regardless of "Concealing
+          // smoothness", but the SAME fadeSize fade-out every other clip
+          // gets, so only the engineered sharp onset is protected from
+          // smoothness, not the clip's natural ending.
+          let seriesStartClip = applyFadeIn(seriesStartRotated, seriesStartFadeInSize);
+          seriesStartClip = applyFadeOut(seriesStartClip, fadeSize);
+          const seriesStartStored = this.concealingNoise > 0 ? applyConcealingNoise(seriesStartClip, this.sr, this.concealingNoise) : seriesStartClip;
+          // Features recomputed from the SAME rotation applied to the
+          // non-denoised clipOriginal (matching how `feat` above is always
+          // computed from clipOriginal, not the denoised clip) - no
+          // junction crossfade here (fadeSamples=0), since tapering the
+          // waveform would only distort the feature vector for no benefit.
+          const seriesStartClipOriginal = rotateToIndex(clipOriginal, peakIdx, 0);
+          const seriesStartFeat = featureExtractor(seriesStartClipOriginal, this.sr, { norm: true });
+
+          newMemory.push({
+            clip: Float32Array.from(stored),
+            feat,
+            cooldown: 0,
+            voiceName,
+            seriesStartClip: Float32Array.from(seriesStartStored),
+            seriesStartFeat,
+          });
         }
         start = end;
       }
@@ -801,7 +870,21 @@ export class GranSpeechMask {
     this.update(x); // extends pendingVoice with x, so it's included below
 
     const shouldConceal = !this.curConcealing && this.memory.length >= this.minMemoryToConceal;
-    if (!shouldConceal) return { audio: null, voiceName: '' };
+    if (!shouldConceal) return { audio: null, voiceName: '', seriesStart: false };
+
+    // "First concealer of series" (see this.pendingSeriesStart's own
+    // constructor comment) - true only for THIS pick, consumed right here
+    // so later picks chained within the same speech run (curConcealing
+    // resetting via countdown while voice stays active, see update()) go
+    // back to every entry's normal clip/feat. useSeriesStart is also
+    // reported back to the caller (see this function's own return below)
+    // for the spectrogram's series-start marker - it's gated on
+    // seriesStartEnabled too, since the marker should only call out a pick
+    // where the rotation treatment actually applied, not every series
+    // boundary regardless of the checkbox.
+    const isSeriesStart = this.pendingSeriesStart;
+    const useSeriesStart = this.seriesStartEnabled && isSeriesStart;
+    this.pendingSeriesStart = false;
 
     this.curConcealing = true;
     this._healthConcealCount += 1;
@@ -817,15 +900,25 @@ export class GranSpeechMask {
     // Every currently-eligible entry's cosine distance (cooldown===0 and
     // not too close to the live buffer) - same eligibility rule upstream
     // used to gate a single pick, now collecting every candidate so they
-    // can all be ranked and weighted, not just the closest.
+    // can all be ranked and weighted, not just the closest. useSeriesStart
+    // ranks against each entry's seriesStartFeat instead of its normal
+    // feat - the "closest match" decision this produces is then about the
+    // ROTATED waveform that getConcealer below will actually play for the
+    // primary pick, not the original one.
     const eligible = [];
     for (let i = 0; i < this.memory.length; i++) {
       const entry = this.memory[i];
       if (entry.cooldown !== 0 || i >= lengthCondition) continue;
+      // Falls back to the entry's normal feat/clip (below) if seriesStartFeat
+      // is missing - entries loaded via 'loadMemory' from a memory snapshot
+      // serialized before this feature existed (see memory-io.js) never got
+      // one computed, and shouldn't crash getConcealer just because
+      // seriesStartEnabled happens to be on.
+      const entryFeat = useSeriesStart && entry.seriesStartFeat ? entry.seriesStartFeat : entry.feat;
       let dot = 0, clipNorm = 0;
       for (let k = 0; k < xFeat.length; k++) {
-        dot += xFeat[k] * entry.feat[k];
-        clipNorm += entry.feat[k] * entry.feat[k];
+        dot += xFeat[k] * entryFeat[k];
+        clipNorm += entryFeat[k] * entryFeat[k];
       }
       clipNorm = Math.sqrt(clipNorm);
       const distance = 1 - dot / (xFeatNorm * (clipNorm + 1e-10));
@@ -880,6 +973,12 @@ export class GranSpeechMask {
         chosen.cooldown = this.maxCountdownReuse;
         primaryVoiceName = chosen.voiceName;
       }
+      // Only the primary pick ever gets the rotated "series start" audio
+      // (see this function's own useSeriesStart comment above) - bed
+      // members/other ranks always play their normal clip, unrotated. Same
+      // missing-field fallback as entryFeat above, for entries loaded from
+      // a pre-this-feature memory snapshot.
+      const sourceClip = p === 0 && useSeriesStart && chosen.seriesStartClip ? chosen.seriesStartClip : chosen.clip;
 
       // Normalize energy to match the live buffer (liveMeanSq, hoisted
       // above) - K-weighted and gated (see k-weighting.js and
@@ -899,16 +998,18 @@ export class GranSpeechMask {
       // right after this loop, for what actually nails the master
       // concealer's overall level exactly rather than relying on this
       // being a perfect assumption.
-      const clipMeanSq = gatedMeanSquare(applyKWeighting(chosen.clip, this.sr), this.sr);
+      const clipMeanSq = gatedMeanSquare(applyKWeighting(sourceClip, this.sr), this.sr);
       const energyScale = (Math.sqrt(liveMeanSq) / Math.sqrt(clipMeanSq)) * Math.sqrt(weight);
-      const n = Math.min(concealer.length, chosen.clip.length);
-      for (let i = 0; i < n; i++) concealer[i] += chosen.clip[i] * energyScale;
+      const n = Math.min(concealer.length, sourceClip.length);
+      for (let i = 0; i < n; i++) concealer[i] += sourceClip[i] * energyScale;
 
       // Debug-visualization only - see activeSelections' own comment above
       // for why this tracks every still-playing selection, not just the
       // primary one. remaining starts at this entry's own clip length (how
-      // long its audio will actually take to drain out of pendingConc).
-      this.activeSelections.push({ index: idx, remaining: chosen.clip.length });
+      // long its audio will actually take to drain out of pendingConc) -
+      // sourceClip.length is always equal to chosen.clip.length regardless
+      // of useSeriesStart (rotation never changes a clip's length).
+      this.activeSelections.push({ index: idx, remaining: sourceClip.length });
     }
 
     // Final corrective pass: measure the ACTUAL level the summed master
@@ -939,6 +1040,6 @@ export class GranSpeechMask {
     this.concealingCountdown =
       maxTimeout > minTimeout ? minTimeout + Math.floor(Math.random() * (maxTimeout - minTimeout)) : minTimeout;
 
-    return { audio: concealer, voiceName: primaryVoiceName };
+    return { audio: concealer, voiceName: primaryVoiceName, seriesStart: useSeriesStart };
   }
 }
