@@ -343,14 +343,19 @@ h1 {
 
 /* "Rank decay" only applies to "Bed strategy" = rank-weighted concealers;
    "Bed spread"/"Concealer/Bed ratio" only apply to "Bed strategy" =
-   concealer over bed. Unlike .noise-type-dependent above (same-shape/
+   concealer over bed; "Spectral blur"/"Blur kernel"/"Phase randomization"
+   only apply to "Bed strategy" = Wiener filter; "Echo delay (s)" only
+   applies while "Random delay" is unchecked, "Echo delay range (s)" only
+   while it's checked. Unlike .noise-type-dependent above (same-shape/
    different-content swaps, where reserving space avoids a jarring
    reflow), there's nothing else filling these rows' space while hidden,
    so visibility: hidden would just leave a dead gap - collapses instead,
    same as .concealer-dependent etc. below. */
 .rank-strategy-dependent.is-hidden,
 .bed-strategy-dependent.is-hidden,
-.wiener-strategy-dependent.is-hidden {
+.wiener-strategy-dependent.is-hidden,
+.echo-fixed-delay-dependent.is-hidden,
+.echo-random-delay-dependent.is-hidden {
   display: none;
 }
 

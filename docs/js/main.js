@@ -98,6 +98,9 @@ const els = {
   concealerBedRatioValue: document.getElementById('concealer-bed-ratio-value'),
   concealerEchoDecay: document.getElementById('concealer-echo-decay'),
   concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
+  concealerEchoRandomDelayToggle: document.getElementById('concealer-echo-random-delay-toggle'),
+  concealerEchoDelayFixed: document.getElementById('concealer-echo-delay-fixed'),
+  concealerEchoDelayFixedValue: document.getElementById('concealer-echo-delay-fixed-value'),
   concealerEchoDelayMin: document.getElementById('concealer-echo-delay-min'),
   concealerEchoDelayMax: document.getElementById('concealer-echo-delay-max'),
   concealerEchoDelayFill: document.getElementById('concealer-echo-delay-fill'),
@@ -847,12 +850,15 @@ async function ensureEngine() {
       // concealerRankDecay above. Defaults to 0.15 - see concealerBedStrategy
       // just above.
       concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.15,
-      // "Echo decay"/"Echo delay range" (debug.html only - see
-      // concealer-echo.js) - null-safe like concealerRankDecay above.
-      // Defaults to 0.15 decay, min===max delay of 0.3s - settled on after
-      // tuning this via debug.html, same as the bed strategy defaults
-      // above, before the min/max split existed.
+      // "Echo decay"/"Random delay"/"Echo delay (s)"/"Echo delay range (s)"
+      // (debug.html only - see concealer-echo.js) - null-safe like
+      // concealerRankDecay above. Defaults to 0.15 decay, Random delay
+      // unchecked (the cheap fixed-interval comb filter - see concealer-
+      // echo.js's own header), fixed delay 0.3s - settled on after tuning
+      // this via debug.html, same as the bed strategy defaults above.
       concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.15,
+      concealerEchoRandomDelay: Boolean(els.concealerEchoRandomDelayToggle && els.concealerEchoRandomDelayToggle.checked),
+      concealerEchoDelaySeconds: els.concealerEchoDelayFixed ? parseFloat(els.concealerEchoDelayFixed.value) : 0.3,
       concealerEchoMinDelaySeconds: els.concealerEchoDelayMin ? parseFloat(els.concealerEchoDelayMin.value) : 0.3,
       concealerEchoMaxDelaySeconds: els.concealerEchoDelayMax ? parseFloat(els.concealerEchoDelayMax.value) : 0.3,
       // "Spectral blur"/"Blur kernel"/"Phase randomization" sliders
@@ -1881,14 +1887,49 @@ if (DEBUG_MODE && els.concealerEchoDecay) {
   });
 }
 
+// "Random delay" checkbox - debug.html only (see concealer-echo.js's own
+// header for the two mechanisms this switches between). Unchecked
+// (default) shows "Echo delay (s)" (single grip, the cheap fixed-interval
+// comb filter) and hides "Echo delay range (s)"; checked is the reverse -
+// same hidden-not-removed treatment as updateBedStrategyDependentVisibility's
+// own rows.
+function updateEchoDelayModeVisibility() {
+  const isRandom = Boolean(els.concealerEchoRandomDelayToggle && els.concealerEchoRandomDelayToggle.checked);
+  document.querySelectorAll('.echo-fixed-delay-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', isRandom);
+  });
+  document.querySelectorAll('.echo-random-delay-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', !isRandom);
+  });
+}
+if (DEBUG_MODE && els.concealerEchoRandomDelayToggle) {
+  updateEchoDelayModeVisibility();
+  els.concealerEchoRandomDelayToggle.addEventListener('change', () => {
+    updateEchoDelayModeVisibility();
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerEchoRandomDelay', value: els.concealerEchoRandomDelayToggle.checked });
+    }
+  });
+}
+
+// "Echo delay (s)" slider - debug.html only, single grip, Random delay
+// unchecked only (see concealer-echo.js's process()).
+if (DEBUG_MODE && els.concealerEchoDelayFixed) {
+  els.concealerEchoDelayFixed.addEventListener('input', () => {
+    els.concealerEchoDelayFixedValue.textContent = els.concealerEchoDelayFixed.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerEchoDelay', value: parseFloat(els.concealerEchoDelayFixed.value) });
+    }
+  });
+}
+
 // Dual-grip "Echo delay range" slider (debug.html only - see .dual-range in
 // style.css and concealer-echo.js) - two overlapping native range inputs,
 // each independently draggable by its own thumb; this just keeps them from
 // crossing (clamping the one just moved against the other's current value,
 // rather than letting them swap identity), repaints the fill bar between
-// them, and pushes each grip's own value live. min===max (the default)
-// means every echo repeat is spaced identically - see concealer-echo.js's
-// own header.
+// them, and pushes each grip's own value live. Random delay only - see
+// concealer-echo.js's own header.
 function updateEchoDelayRangeUI() {
   if (!els.concealerEchoDelayMin || !els.concealerEchoDelayMax) return;
   const lo = parseFloat(els.concealerEchoDelayMin.min);

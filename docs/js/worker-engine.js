@@ -243,16 +243,22 @@ async function init(cfg) {
     monitor_gain: cfg.monitorGain ?? 0.0,
     record_mic_gain: 1.0,
     conc_multiplier: cfg.concMultiplier ?? 1.0,
-    // "Echo decay"/"Echo delay range" (debug.html only - see
-    // concealer-echo.js and stream.js's own ConcealerEcho field) - applied
-    // ONLY to the concealer track, never the noise bed or original mic
-    // signal. Defaults to 0.15 decay, min===max delay of 0.3s (so every
-    // repeat is spaced identically by default - settled on after tuning
-    // this via debug.html, same as the bed strategy defaults above, before
-    // the min/max split existed). Live-tunable via
-    // 'setConcealerEchoDecay'/'setConcealerEchoMinDelay'/
-    // 'setConcealerEchoMaxDelay' below.
+    // "Echo decay"/"Random delay"/"Echo delay (s)"/"Echo delay range (s)"
+    // (debug.html only - see concealer-echo.js and stream.js's own
+    // ConcealerEcho field) - applied ONLY to the concealer track, never
+    // the noise bed or original mic signal. concealer_echo_random_delay
+    // picks which delay mechanism actually runs (see concealer-echo.js's
+    // own header for the cost tradeoff) - false (default) is the cheap
+    // fixed-interval comb filter (concealer_echo_delay_seconds, default
+    // 0.3s), true is the pricier per-pick randomized-interval scheduler
+    // (concealer_echo_min/max_delay_seconds, both default 0.3s so toggling
+    // randomDelay on alone doesn't change the sound until the grips are
+    // actually spread apart). Live-tunable via 'setConcealerEchoDecay'/
+    // 'setConcealerEchoRandomDelay'/'setConcealerEchoDelay'/
+    // 'setConcealerEchoMinDelay'/'setConcealerEchoMaxDelay' below.
     concealer_echo_decay: cfg.concealerEchoDecay ?? 0.15,
+    concealer_echo_random_delay: cfg.concealerEchoRandomDelay ?? false,
+    concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
     concealer_echo_min_delay_seconds: cfg.concealerEchoMinDelaySeconds ?? 0.3,
     concealer_echo_max_delay_seconds: cfg.concealerEchoMaxDelaySeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
@@ -676,19 +682,33 @@ self.onmessage = (event) => {
       break;
     case 'setConcealerEchoDecay':
       // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-
-      // echo.js) - read fresh on every ConcealerEcho.schedule() call inside
+      // echo.js) - read fresh on every process()/schedule() call inside
       // stream.js's processChunk, so this takes effect on the very next
-      // pick.
+      // chunk/pick.
       if (stream) stream.concealerEcho.decay = msg.value;
       break;
+    case 'setConcealerEchoRandomDelay':
+      // "Random delay" checkbox (debug.html only - see concealer-echo.js's
+      // own header for the two mechanisms this switches between) - same
+      // live-read treatment as setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.randomDelay = msg.value;
+      break;
+    case 'setConcealerEchoDelay':
+      // "Echo delay (s)" slider (debug.html only, seconds, randomDelay
+      // false only - see concealer-echo.js's process()) - same live-read
+      // treatment as setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.delaySeconds = msg.value;
+      break;
     case 'setConcealerEchoMinDelay':
-      // "Echo delay range" slider's min grip (debug.html only, seconds -
-      // see concealer-echo.js) - same live-read treatment as
-      // setConcealerEchoDecay above.
+      // "Echo delay range (s)" slider's min grip (debug.html only,
+      // seconds, randomDelay true only - see concealer-echo.js's
+      // schedule()) - same live-read treatment as setConcealerEchoDecay
+      // above.
       if (stream) stream.concealerEcho.minDelaySeconds = msg.value;
       break;
     case 'setConcealerEchoMaxDelay':
-      // "Echo delay range" slider's max grip - same live-read treatment.
+      // "Echo delay range (s)" slider's max grip - same live-read
+      // treatment.
       if (stream) stream.concealerEcho.maxDelaySeconds = msg.value;
       break;
     case 'setConcealingNoise':
