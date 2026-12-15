@@ -306,10 +306,43 @@ h1 {
   flex-direction: column;
 }
 
+/* Everything in this column (fader, then the level meters below it - see
+   .level-meter-bars) is centered, and the meters are sized to fit inside
+   the same width this panel already had for its title/fader alone (see
+   .level-meter-axis/.level-meter-vtrack's narrower widths below) rather
+   than widening the panel to fit them. min-width:0 overrides a flex
+   item's default auto, which would otherwise let wide content (the
+   legend, before it wraps) inflate the panel past its flex-basis - with
+   this, the legend's own flex-wrap is what shrinks to fit instead. */
+.concealer-level-panel {
+  align-items: center;
+  min-width: 0;
+}
+
 .concealer-level-panel .fader-row,
 .noise-level-panel .fader-row {
   flex: 1;
   justify-content: center;
+}
+
+/* Wraps the fader + the level meters below it as one group (see
+   debug.html) so that group centers together in the panel's remaining
+   vertical space - the fader-row's own flex:1 above still applies to
+   .noise-level-panel, which has no meters and just centers its lone
+   fader directly, but here it's this wrapper that grows/centers instead,
+   so the fader and meters stay close to each other rather than the fader
+   alone floating to the panel's exact vertical middle. */
+.concealer-level-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+  justify-content: center;
+  gap: 10px;
+}
+
+.concealer-level-content .fader-row {
+  flex: none;
 }
 
 /* Inside the narrowed controls panel, the label goes on its own line
@@ -696,6 +729,187 @@ select {
    it on every row would just repeat the same labels for no benefit. */
 .spectrogram-axis-canvas.is-hidden {
   display: none;
+}
+
+/* "Source"/"Concealer" level meters + their difference (docs/debug.html
+   only - inside the "Concealer level" panel, below its fader, not the
+   Visualization panel - see worker-engine.js's drainQueue/
+   level-tracker.js's rmsToDb). Three narrow vertical bars packed right up
+   against each other (like a single multi-segment VU meter), read against
+   a fixed dB-tick scale drawn once beside them rather than a
+   live-updating number per bar - the exact figure isn't the point, just a
+   quick, low-precision visual compare. Source/Concealer share one
+   -60..0dBFS scale on the LEFT (.level-meter-axis-main) and are identified
+   by the color key above (.level-meter-legend) rather than a label under
+   each bar. Difference is its own diverging bar, centered on 0 (see
+   .level-meter-diff-center) rather than bottom-anchored like the other
+   two - it grows up when Concealer is louder, down when Source is -
+   against its own smaller +/-24dB scale on the RIGHT
+   (.level-meter-axis-diff), since a typical gap is much smaller than the
+   full -60..0 range and would otherwise read as a near-empty bar every
+   time. It's identified by a plain "Δ" above it (.level-meter-vtrack-label)
+   instead of a color swatch, since its own color is dynamic (set in JS),
+   not one fixed meaning the way Source/Concealer's colors are. */
+
+/* Static color key, once, instead of a repeated label under every bar -
+   same green/blue as the Source/Concealer fills below, so a glance here
+   is all that's needed to read the bars themselves. */
+.level-meter-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+
+.level-meter-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.level-meter-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.level-meter-swatch-source {
+  background: #22c55e;
+}
+
+.level-meter-swatch-concealer {
+  background: #3b82f6;
+}
+
+.level-meter-bars {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.level-meter-vtrack-group {
+  display: flex;
+  gap: 1px;
+}
+
+/* Wraps each bar with a (usually empty) label slot above it - reserving
+   that same height on all three keeps the actual tracks aligned even
+   though only the Δ column's label ever has text in it (see
+   .level-meter-vtrack-label below). */
+.level-meter-vtrack-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.level-meter-vtrack-label {
+  min-height: 1em;
+  line-height: 1;
+  font-size: 0.75rem;
+  color: #6b7280;
+}
+
+.level-meter-vtrack {
+  position: relative;
+  width: 10px;
+  height: 180px;
+  border-radius: 2px;
+  background: #1f2937;
+  overflow: hidden;
+}
+
+/* The diff track isn't clipped like the other two (overflow:hidden above
+   would hide its center tick whenever the fill is small) - its fill and
+   center line are both positioned in %, which already stays within
+   [0,100], so there's nothing that actually needs clipping. */
+.level-meter-vtrack-diff {
+  overflow: visible;
+}
+
+.level-meter-diff-center {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 100%;
+  height: 1px;
+  background: #4b5563;
+}
+
+.level-meter-vfill {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 0%;
+}
+
+.level-meter-vfill-source {
+  background: #22c55e;
+}
+
+.level-meter-vfill-concealer {
+  background: #3b82f6;
+}
+
+/* .level-meter-vfill-diff has no bottom:0/height:100%-from-bottom default
+   like the other two - it's centered on 0 instead, so both its position
+   (top vs. bottom) and height are set directly in JS (main.js's
+   updateLevelMeters) alongside its color (green/blue/gray depending on
+   which side is louder, same convention as the other two bars' fixed
+   colors). */
+
+/* Each axis is its own positioning context (height matches the bars
+   exactly) holding absolutely-placed .level-meter-tick spans - a mix of
+   "major" ticks (a mark + a dB label) and "minor" ticks (just a short
+   mark, no label, at the in-between values) so the scale reads more
+   finely than the handful of printed numbers alone would suggest. */
+.level-meter-axis {
+  position: relative;
+  width: 26px;
+  height: 180px;
+  font-size: 0.6rem;
+  color: #9ca3af;
+}
+
+.level-meter-tick {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  line-height: 1;
+  transform: translateY(-50%);
+}
+
+.level-meter-axis-main .level-meter-tick {
+  justify-content: flex-end;
+}
+
+.level-meter-axis-diff .level-meter-tick {
+  justify-content: flex-start;
+}
+
+.level-meter-tick-label {
+  white-space: nowrap;
+}
+
+.level-meter-tick-mark {
+  display: inline-block;
+  height: 1px;
+  background: #4b5563;
+}
+
+.level-meter-tick-major .level-meter-tick-mark {
+  width: 4px;
+}
+
+.level-meter-tick-minor .level-meter-tick-mark {
+  width: 2px;
 }
 
 .spectrogram-hint {

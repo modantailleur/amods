@@ -166,6 +166,9 @@ const els = {
   vizCandidates: document.getElementById('viz-candidates'),
   vizMemoryDots: document.getElementById('viz-memory-dots'),
   vizMemoryCount: document.getElementById('viz-memory-count'),
+  levelMeterSourceFill: document.getElementById('level-meter-source-fill'),
+  levelMeterConcealerFill: document.getElementById('level-meter-concealer-fill'),
+  levelMeterDiffFill: document.getElementById('level-meter-diff-fill'),
 };
 
 // debug.html's "Visualization" spectrograms - index.html has no canvases
@@ -774,6 +777,11 @@ async function ensureEngine() {
       if (specViews.micAec && msg.micAec) specViews.micAec.pushColumn(msg.micAec);
       specViews.concealer.pushColumn(msg.concealer, { onset: msg.onset, seriesStart: msg.seriesStart });
       specViews.noise.pushColumn(msg.noise);
+    } else if (msg.type === 'levelFrame') {
+      // Separate from specFrame above - the level meters now live in the
+      // Concealer panel, not Visualization, and keep updating even while
+      // Visualization (specViews) is off (see worker-engine.js's drainQueue).
+      updateLevelMeters(msg.sourceLevelDb, msg.concealerLevelDb);
     }
   };
   workletNode.port.onmessage = (event) => {
@@ -1594,6 +1602,59 @@ function playDebugMemoryClip(clip, clipSr) {
   src.connect(gain);
   gain.connect(debugPlaybackContext.destination);
   src.start();
+}
+
+// "Source"/"Concealer" level meter + their difference (debug.html only -
+// in the Concealer panel, below "Concealer level"'s own fader - see
+// worker-engine.js's drainQueue/level-tracker.js's rmsToDb). Three
+// vertical bars read against a fixed dB-tick scale (see .level-meter-axis
+// in style.css) instead of a live-updating number - deliberately no
+// per-chunk text readout, since exact precision isn't the point, just a
+// quick visual compare. sourceDb/concealerDb are dBFS, already floored at
+// -60 (see rmsToDb) - METER_MIN_DB here just needs to match that floor so
+// a bar bottoms out EMPTY exactly at true silence, not partway down it.
+// Difference gets its own smaller +/-12dB scale (DIFF_MAX_DB) rather than
+// sharing -60..0, since a typical gap is much smaller than that whole
+// range and would otherwise read as a near-empty bar every time. Unlike
+// the other two (always bottom-anchored), the diff bar is centered on 0
+// (see .level-meter-diff-center in style.css) and grows up (Concealer
+// louder) or down (Source louder) from there - its color reinforces the
+// same direction rather than being the only way to read it.
+const METER_MIN_DB = -60;
+const METER_MAX_DB = 0;
+const DIFF_MAX_DB = 12;
+// Below this, the two levels are close enough that calling one "louder"
+// would just be noise-floor jitter, not a real difference - the diff bar
+// reads as neutral gray instead of flickering green/blue at a near-0 Δ.
+const METER_DIFF_FLAT_DB = 0.5;
+function dbToMeterPct(db) {
+  const clamped = Math.min(METER_MAX_DB, Math.max(METER_MIN_DB, db));
+  return ((clamped - METER_MIN_DB) / (METER_MAX_DB - METER_MIN_DB)) * 100;
+}
+function updateLevelMeters(sourceDb, concealerDb) {
+  if (typeof sourceDb !== 'number' || typeof concealerDb !== 'number') return;
+  if (els.levelMeterSourceFill) els.levelMeterSourceFill.style.height = `${dbToMeterPct(sourceDb)}%`;
+  if (els.levelMeterConcealerFill) els.levelMeterConcealerFill.style.height = `${dbToMeterPct(concealerDb)}%`;
+
+  const diffDb = concealerDb - sourceDb;
+  // Same green/blue as the Source/Concealer fills above, so the diff
+  // bar's color reads as "which one is ahead right now" rather than an
+  // abstract +/-.
+  const color = diffDb > METER_DIFF_FLAT_DB ? '#3b82f6' : diffDb < -METER_DIFF_FLAT_DB ? '#22c55e' : '#6b7280';
+  if (els.levelMeterDiffFill) {
+    const halfPct = (Math.min(DIFF_MAX_DB, Math.abs(diffDb)) / DIFF_MAX_DB) * 50;
+    els.levelMeterDiffFill.style.background = color;
+    els.levelMeterDiffFill.style.height = `${halfPct}%`;
+    if (diffDb >= 0) {
+      // Concealer louder - grows up from the center line.
+      els.levelMeterDiffFill.style.top = 'auto';
+      els.levelMeterDiffFill.style.bottom = '50%';
+    } else {
+      // Source louder - grows down from the center line.
+      els.levelMeterDiffFill.style.bottom = 'auto';
+      els.levelMeterDiffFill.style.top = '50%';
+    }
+  }
 }
 
 function updateConcealerViz(debug) {

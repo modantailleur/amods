@@ -163,9 +163,70 @@
 
       <section class="panel concealer-level-panel">
         <h2>Concealer level</h2>
+        <div class="concealer-level-content">
         <div class="fader-row">
           <input type="range" id="conc-level" class="vertical-fader" min="-36" max="36" step="1" value="0" orient="vertical" />
           <span id="conc-level-value" class="value">+0 dB</span>
+        </div>
+        <div class="level-meter-legend">
+          <span class="level-meter-legend-item"><span class="level-meter-swatch level-meter-swatch-source"></span>Source</span>
+          <span class="level-meter-legend-item"><span class="level-meter-swatch level-meter-swatch-concealer"></span>Concealer</span>
+        </div>
+        <div class="level-meter-bars">
+          <div class="level-meter-vtrack-col">
+            <span class="level-meter-vtrack-label"></span>
+            <div class="level-meter-axis level-meter-axis-main">
+              <span class="level-meter-tick level-meter-tick-major" style="top: 0%"><span class="level-meter-tick-label">0</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 8.333%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 16.667%"><span class="level-meter-tick-label">-10</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 25%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 33.333%"><span class="level-meter-tick-label">-20</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 41.667%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 50%"><span class="level-meter-tick-label">-30</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 58.333%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 66.667%"><span class="level-meter-tick-label">-40</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 75%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 83.333%"><span class="level-meter-tick-label">-50</span><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 91.667%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 100%"><span class="level-meter-tick-label">-60</span><span class="level-meter-tick-mark"></span></span>
+            </div>
+          </div>
+          <div class="level-meter-vtrack-group">
+            <div class="level-meter-vtrack-col">
+              <span class="level-meter-vtrack-label"></span>
+              <div class="level-meter-vtrack"><div class="level-meter-vfill level-meter-vfill-source" id="level-meter-source-fill"></div></div>
+            </div>
+            <div class="level-meter-vtrack-col">
+              <span class="level-meter-vtrack-label"></span>
+              <div class="level-meter-vtrack"><div class="level-meter-vfill level-meter-vfill-concealer" id="level-meter-concealer-fill"></div></div>
+            </div>
+            <div class="level-meter-vtrack-col">
+              <span class="level-meter-vtrack-label">Δ</span>
+              <div class="level-meter-vtrack level-meter-vtrack-diff">
+                <div class="level-meter-diff-center"></div>
+                <div class="level-meter-vfill level-meter-vfill-diff" id="level-meter-diff-fill"></div>
+              </div>
+            </div>
+          </div>
+          <div class="level-meter-vtrack-col">
+            <span class="level-meter-vtrack-label"></span>
+            <div class="level-meter-axis level-meter-axis-diff">
+              <span class="level-meter-tick level-meter-tick-major" style="top: 0%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">12</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 8.333%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 16.667%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">8</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 25%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 33.333%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">4</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 41.667%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 50%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">0</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 58.333%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 66.667%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">-4</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 75%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 83.333%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">-8</span></span>
+              <span class="level-meter-tick level-meter-tick-minor" style="top: 91.667%"><span class="level-meter-tick-mark"></span></span>
+              <span class="level-meter-tick level-meter-tick-major" style="top: 100%"><span class="level-meter-tick-mark"></span><span class="level-meter-tick-label">-12</span></span>
+            </div>
+          </div>
+        </div>
         </div>
       </section>
     </div>

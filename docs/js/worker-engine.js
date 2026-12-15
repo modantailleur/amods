@@ -27,6 +27,7 @@ import { installDebugLogRelay } from './debug-log.js';
 import { SpectrogramAnalyzer } from './spectrogram.js';
 import { EchoCanceller } from './echo-canceller.js';
 import { serializeMemory, deserializeMemory } from './memory-io.js';
+import { LevelTracker, rmsToDb } from './level-tracker.js';
 
 let stream = null;
 let concealer = null;
@@ -51,6 +52,31 @@ const SPECTROGRAM_DISPLAY_BINS = 90;
 let vizEnabled = false;
 let speakerModeEnabled = false; // set from cfg.speakerModeEnabled - see "Speaker mode"/EchoCanceller below; read here only to decide whether createSpecAnalyzers' micAec is worth constructing at all
 let specAnalyzers = null; // { mic, micAec, concealer, noise } once constructed
+// debug.html's "Source"/"Concealer" level meters (and their difference) -
+// live in the Concealer panel, not the Visualization one, so unlike
+// specAnalyzers above these are gated on debugTelemetry alone (debug.html
+// at all), not vizEnabled - they keep updating even while Visualization
+// is switched off. A real sound level meter's Fast/Slow needle (125ms/1s
+// time constants, per IEC 61672-1 - see level-tracker.js's own header for
+// sourcing) reacts within a fraction of a second to every syllable - fine
+// for a needle, but too twitchy for a bar meant to show "roughly how loud
+// has it BEEN in here", like a sonometer's Leq reading - so these use
+// LevelTracker's Leq mode (a true linear running average, not an
+// exponential one - see level-tracker.js's own update()) over a much
+// longer window instead of a short EMA. 30s itself is NOT a standard
+// value - real meters' Leq integration period is normally user-selected
+// and much longer (source cited in level-tracker.js's header gives "1
+// minute or 1 hour" as typical) - this is just a practical compromise so
+// a live debug session still shows a settling reading within a short
+// test run, not a multi-minute wait.
+const LEVEL_METER_LEQ_WINDOW_SECONDS = 30;
+let levelMeters = null; // { source, concealer } once constructed
+
+function createLevelMeters() {
+  const source = new LevelTracker(sr, { leqWindowSeconds: LEVEL_METER_LEQ_WINDOW_SECONDS });
+  const concealer = new LevelTracker(sr, { leqWindowSeconds: LEVEL_METER_LEQ_WINDOW_SECONDS });
+  return { source, concealer };
+}
 
 function createSpecAnalyzers() {
   return {
@@ -75,6 +101,7 @@ async function init(cfg) {
   speakerModeEnabled = Boolean(cfg.speakerModeEnabled);
   vizEnabled = debugTelemetry && Boolean(cfg.vizEnabled);
   specAnalyzers = vizEnabled ? createSpecAnalyzers() : null;
+  levelMeters = debugTelemetry ? createLevelMeters() : null;
   // "Speaker mode" - see echo-canceller.js's own header for the algorithm/
   // citation/why. null while off, the exact original/default behavior (see
   // stream.js's processChunk - it no-ops entirely when this is null).
@@ -548,6 +575,24 @@ async function drainQueue() {
         transfer.push(msg.micAec.buffer);
       }
       postMessage(msg, transfer);
+    }
+    // "Source"/"Concealer" level meters (debug.html only, now in the
+    // Concealer panel rather than Visualization - see level-tracker.js's
+    // LevelTracker/rmsToDb) - same K-weighted+gated+time-smoothed
+    // measurement this app already uses elsewhere for level-MATCHING (see
+    // stream.js's own _sourceLevelTracker), here just read out directly as
+    // a dBFS number for display instead. A separate message/branch from
+    // specFrame above (not folded into it) since levelMeters's own
+    // lifecycle is independent of specAnalyzers/vizEnabled - this keeps
+    // updating even while Visualization is switched off.
+    if (levelMeters) {
+      levelMeters.source.update(micBlock);
+      levelMeters.concealer.update(concealerBlock);
+      postMessage({
+        type: 'levelFrame',
+        sourceLevelDb: rmsToDb(levelMeters.source.getRms()),
+        concealerLevelDb: rmsToDb(levelMeters.concealer.getRms()),
+      });
     }
     const staleMs = performance.now() - item.arrivedAt;
     if (staleMs <= MAX_STALE_MS) {
