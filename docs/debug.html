@@ -423,6 +423,9 @@
     </div>
     <section class="panel debug-dependent" id="debug-panel">
       <p class="status-text">Plays a test audio file through the real-time pipeline as if it were live mic input</p>
+      <div class="row">
+        <label><input type="checkbox" id="prefill-debug-voice-toggle" /> Start from pre-filled queue (debug voice only)</label>
+      </div>
       <div class="transport-row">
         <button id="debug-start-stop-btn" type="button" disabled title="Start debug replay" aria-label="Start debug replay">▶</button>
         <button id="debug-stop-btn" type="button" disabled title="Stop" aria-label="Stop">⏹</button>

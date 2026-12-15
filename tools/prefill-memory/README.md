@@ -7,6 +7,14 @@ asset behind debug.html's "Start from pre-filled queue" checkbox (see
 part of the browser app itself - run manually to regenerate the asset
 (e.g. against a different corpus, or after a concealer config change).
 
+`generate_prefill_debug_voice.mjs` (see its own header) is a sibling
+script generating `docs/data/prefilled-memory-queue-debug-voice.bin`
+instead - the asset behind the other checkbox right below it, "Start from
+pre-filled queue (debug voice only)". Same `harness.html`, same real
+Worker pipeline, but ALL entries are the one speaker (p225) heard in
+`docs/audios/test.wav` itself, rather than one entry per speaker across
+many.
+
 ## What it does
 
 Runs the REAL concealer - the actual `worker-engine.js` Worker, the actual
@@ -61,3 +69,23 @@ subdirectory of that path is treated as one speaker.
 It temporarily copies `harness.html` to `docs/_prefill_harness.html` and
 the converted speaker wavs to `docs/_prefill_speakers/`, both removed
 again when the run finishes (success or failure, via the `finally` block).
+
+## generate_prefill_debug_voice.mjs
+
+```
+node generate_prefill_debug_voice.mjs
+```
+
+Same dependencies as above. Feeds ALL of one speaker's corpus files
+(`PREFILL_DEBUG_SPEAKER_DIR`, defaults to VCTK speaker p225's directory in
+the same corpus `generate_prefill.mjs` uses) continuously, unmodified
+`harness.html`, real `memory_maxlen` eviction left ON (not disabled, since
+there's only one speaker here - nothing to manually trim between files,
+unlike the per-speaker script above). Stops the moment memory first
+reaches 100, or once her files run out, whichever comes first; every
+final entry gets relabeled with `PREFILL_DEBUG_SPEAKER_ID` (defaults
+`p225`) purely for debug.html's memory-queue dot labels.
+
+Identifying p225 as the female voice in `docs/audios/test.wav` was done
+by ear - there is no metadata anywhere (in the corpus or in `test.wav`
+itself) that derives this automatically.

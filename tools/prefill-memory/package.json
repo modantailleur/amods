@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "puppeteer-core": "^26.2.0"
+  }
+}

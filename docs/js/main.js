@@ -26,6 +26,18 @@ const DEBUG_AUDIO_PATH = './audios/test.wav';
 // first talk long enough to fill memory_maxlen's worth of real clips from
 // scratch. See tools/prefill-memory/ for how this file was generated.
 const PREFILLED_MEMORY_PATH = './data/prefilled-memory-queue.bin';
+// "Start from pre-filled queue (debug voice only)" - same format/loading
+// mechanism as PREFILLED_MEMORY_PATH above, but every entry is the SAME
+// speaker (p225) - the female voice heard in DEBUG_AUDIO_PATH itself, so
+// replaying the debug audio starts with a memory already full of nothing
+// but her own voice instead of needing minMemoryToConceal's worth of her
+// speech to accumulate live first. Takes priority over PREFILLED_MEMORY_PATH
+// when both checkboxes are checked (see loadPrefilledMemory below) - only
+// one queue is ever actually loaded. See
+// tools/prefill-memory/generate_prefill_debug_voice.mjs for how this file
+// was generated (identifying her as p225 in that script's own corpus was
+// done by ear, not derivable from the corpus/test.wav themselves).
+const DEBUG_PREFILLED_MEMORY_PATH = './data/prefilled-memory-queue-debug-voice.bin';
 
 // Streams every console.log/warn/error from here on to a local terminal tool
 // (run `node scripts/debug-log-server.mjs`) instead of requiring DevTools +
@@ -117,6 +129,7 @@ const els = {
   concealerBlurPhaseRandomValue: document.getElementById('concealer-blur-phase-random-value'),
   concealerSeriesStartToggle: document.getElementById('concealer-series-start-toggle'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
+  prefillDebugVoiceToggle: document.getElementById('prefill-debug-voice-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
   noiseEnabledToggle: document.getElementById('noise-enabled-toggle'),
   noiseTypeSelect: document.getElementById('noise-type-select'),
@@ -762,14 +775,18 @@ async function ensureEngine() {
       els.status.textContent = `Engine error: ${msg.message}`;
     } else if (msg.type === 'ready') {
       els.status.textContent = 'Running';
-      // "Start from pre-filled queue" is a persistent intent, not a
-      // one-shot action - if it's checked, every fresh engine (including
-      // after a Stop/Play, since stop() tears the whole worker down and a
-      // new one starts with an empty memory) loads the pre-filled set
-      // right away, with no confirm needed (there's nothing to replace yet
-      // this early). See loadPrefilledMemory's own listener below for the
-      // "already running, queue has clips" confirm case.
-      if (DEBUG_MODE && els.prefillMemoryToggle && els.prefillMemoryToggle.checked) loadPrefilledMemory();
+      // "Start from pre-filled queue"/"...(debug voice only)" are each a
+      // persistent intent, not a one-shot action - if either is checked,
+      // every fresh engine (including after a Stop/Play, since stop()
+      // tears the whole worker down and a new one starts with an empty
+      // memory) loads a pre-filled set right away, with no confirm needed
+      // (there's nothing to replace yet this early) - loadPrefilledMemory
+      // itself picks which one (debug voice takes priority if both are
+      // checked). See its own listeners below for the "already running,
+      // queue has clips" confirm case.
+      if (DEBUG_MODE && ((els.prefillMemoryToggle && els.prefillMemoryToggle.checked) || (els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked))) {
+        loadPrefilledMemory();
+      }
     } else if (msg.type === 'denoiseRequest') {
       // Relay to the separate denoiser worker (see below) rather than
       // handling it here - the whole point is that this heavy inference
@@ -2134,22 +2151,51 @@ if (DEBUG_MODE && els.concealerSeriesStartToggle) {
   });
 }
 
-// "Start from pre-filled queue" - debug.html only. Fetches
-// PREFILLED_MEMORY_PATH and loads it into the running worker's memory (see
-// memory-io.js's format); on failure, unchecks the box and alerts.
+// "Start from pre-filled queue"/"...(debug voice only)" - debug.html only.
+// Fetches whichever path currently applies (DEBUG_PREFILLED_MEMORY_PATH
+// takes priority over PREFILLED_MEMORY_PATH when both checkboxes are
+// checked - only ONE queue is ever actually loaded, never merged) and
+// loads it into the running worker's memory (see memory-io.js's format);
+// on failure, unchecks whichever box was actually used and alerts.
 async function loadPrefilledMemory() {
+  const useDebugVoice = Boolean(els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked);
+  const path = useDebugVoice ? DEBUG_PREFILLED_MEMORY_PATH : PREFILLED_MEMORY_PATH;
+  const toggle = useDebugVoice ? els.prefillDebugVoiceToggle : els.prefillMemoryToggle;
   try {
-    const response = await fetch(PREFILLED_MEMORY_PATH);
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${PREFILLED_MEMORY_PATH})`);
+    const response = await fetch(path);
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${path})`);
     const buffer = await response.arrayBuffer();
     worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
   } catch (e) {
-    els.prefillMemoryToggle.checked = false;
+    toggle.checked = false;
     window.alert(`Failed to load the pre-filled memory queue: ${e.message}`);
   }
 }
 
-// The checkbox itself IS the persistent setting - checking it before a
+// Shared "confirm overwrite if a live session already has clips, then
+// load" behavior for BOTH checkboxes below - identical either way (what
+// actually gets loaded is entirely loadPrefilledMemory's own decision).
+async function confirmAndLoadPrefilledMemory(toggle) {
+  if (!worker || !running) return; // recorded as intent only - see the checkboxes' own shared comment below
+  // previousMemorySnapshot (see the concealer-visualization section
+  // below) already tracks the live memory array from the last 'status'
+  // tick - reading it here avoids a round-trip to the worker just to
+  // learn how many clips are currently in memory.
+  const currentCount = previousMemorySnapshot.length;
+  if (currentCount > 0) {
+    const ok = window.confirm(
+      `The memory queue already has ${currentCount} clip${currentCount === 1 ? '' : 's'} in it. `
+      + 'Empty it and replace it with the pre-filled set?',
+    );
+    if (!ok) {
+      toggle.checked = false;
+      return;
+    }
+  }
+  await loadPrefilledMemory();
+}
+
+// Each checkbox itself IS the persistent setting - checking it before a
 // session exists (or after Stop, for the next one) just records the
 // intent, actually loaded once the worker signals 'ready' (see
 // worker.onmessage above), so a session always starts with it already in
@@ -2158,27 +2204,16 @@ async function loadPrefilledMemory() {
 // only cancels the intent for the next fresh start. Checking it while a
 // session is already running loads immediately instead, confirming first
 // if doing so would blow away clips the live session has already
-// accumulated.
+// accumulated. Checking either box while the other is ALSO checked still
+// only loads ONE queue (debug voice wins - see loadPrefilledMemory).
 if (DEBUG_MODE && els.prefillMemoryToggle) {
-  els.prefillMemoryToggle.addEventListener('change', async () => {
-    if (!els.prefillMemoryToggle.checked) return;
-    if (!worker || !running) return; // recorded as intent only - see comment above
-    // previousMemorySnapshot (see the concealer-visualization section
-    // below) already tracks the live memory array from the last 'status'
-    // tick - reading it here avoids a round-trip to the worker just to
-    // learn how many clips are currently in memory.
-    const currentCount = previousMemorySnapshot.length;
-    if (currentCount > 0) {
-      const ok = window.confirm(
-        `The memory queue already has ${currentCount} clip${currentCount === 1 ? '' : 's'} in it. `
-        + 'Empty it and replace it with the pre-filled set?',
-      );
-      if (!ok) {
-        els.prefillMemoryToggle.checked = false;
-        return;
-      }
-    }
-    await loadPrefilledMemory();
+  els.prefillMemoryToggle.addEventListener('change', () => {
+    if (els.prefillMemoryToggle.checked) confirmAndLoadPrefilledMemory(els.prefillMemoryToggle);
+  });
+}
+if (DEBUG_MODE && els.prefillDebugVoiceToggle) {
+  els.prefillDebugVoiceToggle.addEventListener('change', () => {
+    if (els.prefillDebugVoiceToggle.checked) confirmAndLoadPrefilledMemory(els.prefillDebugVoiceToggle);
   });
 }
 
