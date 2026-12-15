@@ -189,13 +189,15 @@ export class GranSpeechMask {
     // bigger = steeper falloff, so more of the eligible queue gets
     // audibly sidelined rather than mixed in at a comparable level.
     this.rankWeightDb = config.concealer_rank_weight_db ?? 36;
-    // "Bed spread" (0-1, live-tunable via worker-engine.js's
-    // 'setConcealerBedSpread') - 'bed' bedStrategy only (see
-    // _primaryBedPicks below) - what fraction of the remaining eligible
-    // queue (after the on-hold primary pick) joins the flat-weighted bed
-    // group. Defaults to 0.15 - decorrelated from rankDecay above, each bed
-    // strategy keeping its own independent knob/default.
-    this.bedSpread = config.concealer_bed_spread ?? 0.15;
+    // "Bed spread" (a plain clip COUNT, not a 0-1 fraction - see
+    // _primaryBedPicks' own comment for why - live-tunable via worker-
+    // engine.js's 'setConcealerBedSpread') - 'bed' bedStrategy only (see
+    // _primaryBedPicks below) - how many of the remaining eligible queue
+    // (after the on-hold primary pick) joins the flat-weighted bed group,
+    // independent of how large the live memory queue itself is. Defaults
+    // to 15 - decorrelated from rankDecay above, each bed strategy keeping
+    // its own independent knob/default.
+    this.bedSpread = config.concealer_bed_spread ?? 15;
     // "Bed strategy" dropdown - which of the three schemes getConcealer
     // uses to turn `eligible` into `picks`: 'rank' (_rankWeightedPicks, see
     // _rankWeights' own docstring) spreads weight smoothly across every
@@ -800,20 +802,24 @@ export class GranSpeechMask {
    * cooldown comment just below - only the primary ever does, in either
    * bedStrategy).
    *
-   * this.bedSpread (0-1) controls how MANY of the remaining eligible clips
-   * (after the primary) join the bed: the this.bedSpread fraction of them,
-   * always the ones closest to the live buffer (eligible is already
-   * distance-sorted) - 0 means no bed at all (collapses to exactly one
-   * pick, same as 'rank' mode's own rankDecay=0), 1 (the default) means
-   * every remaining eligible clip joins it. this.bedRatio (via
-   * _primaryBedWeights below) separately controls the primary-vs-bed power
-   * BALANCE, independent of how many clips are actually in the bed.
+   * this.bedSpread is a plain COUNT of how many of the remaining eligible
+   * clips (after the primary) join the bed - always the ones closest to
+   * the live buffer (eligible is already distance-sorted), clamped to
+   * however many are actually available (remaining.length) rather than
+   * assumed. 0 means no bed at all (collapses to exactly one pick, same
+   * as 'rank' mode's own rankDecay=0); unlike the fraction this used to be
+   * (removed - see this file's git history), a fixed count no longer
+   * scales with the live memory queue's own size, so "15" means the same
+   * absolute bed width whether memory has 20 entries or the full
+   * memory_maxlen. this.bedRatio (via _primaryBedWeights below) separately
+   * controls the primary-vs-bed power BALANCE, independent of how many
+   * clips are actually in the bed.
    */
   _primaryBedPicks(eligible) {
     eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
     const primary = eligible[0];
     const remaining = eligible.slice(1);
-    const bedCount = Math.round(Math.min(Math.max(this.bedSpread, 0), 1) * remaining.length);
+    const bedCount = Math.min(Math.max(Math.round(this.bedSpread), 0), remaining.length);
     if (bedCount <= 0) return [{ idx: primary.idx, weight: 1 }];
 
     const [primaryWeight, bedWeight] = this._primaryBedWeights(this.bedRatio);

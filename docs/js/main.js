@@ -884,16 +884,17 @@ async function ensureEngine() {
       // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
       // _rankWeightedPicks/_primaryBedPicks) - null-safe like
       // concealerRankDecay above. Defaults to 'bed' (with concealerBedSpread
-      // 0.15 and concealerBedRatio 0.15, i.e. close to but not exactly its
-      // own slider's -13dB rounded default - see bedRatioDbToRatio below) -
-      // settled on after tuning this extensively via debug.html as the
-      // real production default, not just a debug-only experiment.
+      // 15 clips and concealerBedRatio 0.15, i.e. close to but not exactly
+      // its own slider's -13dB rounded default - see bedRatioDbToRatio
+      // below) - settled on after tuning this extensively via debug.html
+      // as the real production default, not just a debug-only experiment.
       concealerBedStrategy: els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'bed',
       // "Bed spread" (debug.html only, 'bed' bed strategy only - see
-      // granspeechmask.js's _primaryBedPicks) - null-safe like
-      // concealerRankDecay above. Defaults to 0.15 - decorrelated from
+      // granspeechmask.js's _primaryBedPicks) - a plain clip count, not a
+      // 0-1 fraction of the live memory queue's own size. Null-safe like
+      // concealerRankDecay above. Defaults to 15 - decorrelated from
       // concealerRankDecay above.
-      concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 0.15,
+      concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 15,
       // "Concealer/Bed ratio (dB)" (debug.html only, 'bed' bed strategy
       // only - see granspeechmask.js's _primaryBedWeights) - null-safe like
       // concealerRankDecay above. The slider itself is in dB, rounded to
@@ -1960,10 +1961,13 @@ if (DEBUG_MODE && els.concealerRankDecay) {
 }
 
 // "Bed spread" slider - debug.html only, 'bed' bed strategy only (see
-// granspeechmask.js's _primaryBedPicks). 0 is exactly "no bed at all"
-// (collapses to the single on-hold primary pick), 1 (default) means every
-// remaining eligible concealer joins the bed. Decorrelated from "Rank
-// decay" above.
+// granspeechmask.js's _primaryBedPicks). A plain clip COUNT, not a 0-1
+// fraction of the live memory queue's own size, so it means the same
+// absolute bed width regardless of how full memory is. 0 is exactly "no
+// bed at all" (collapses to the single on-hold primary pick); the count
+// is clamped to however many eligible clips actually remain, so a high
+// value just means "as many as are available" once memory is smaller
+// than that. Decorrelated from "Rank decay" above.
 if (DEBUG_MODE && els.concealerBedSpread) {
   els.concealerBedSpread.addEventListener('input', () => {
     els.concealerBedSpreadValue.textContent = els.concealerBedSpread.value;

@@ -204,15 +204,17 @@ async function init(cfg) {
     // _rankWeightedPicks vs. _primaryBedPicks vs. _singlePrimaryPick) -
     // which of the three schemes above/below actually applies. Live-
     // tunable via 'setConcealerBedStrategy' below. Defaults to 'bed' (with
-    // concealer_bed_spread/concealer_bed_ratio 0.15 below) - settled on
+    // concealer_bed_spread 15/concealer_bed_ratio 0.15 below) - settled on
     // after extensive tuning via debug.html as the real production default,
     // not just a debug-only experiment.
     concealer_bed_strategy: cfg.concealerBedStrategy ?? 'bed',
     // "Bed spread" (debug.html only, 'bed' bed strategy only - see
-    // granspeechmask.js's _primaryBedPicks) - live-tunable via
-    // 'setConcealerBedSpread' below. Defaults to 0.15 - decorrelated from
+    // granspeechmask.js's _primaryBedPicks) - a plain clip COUNT, not a
+    // 0-1 fraction of the live memory queue's own size (see
+    // _primaryBedPicks' own comment for why) - live-tunable via
+    // 'setConcealerBedSpread' below. Defaults to 15 - decorrelated from
     // concealer_rank_decay above.
-    concealer_bed_spread: cfg.concealerBedSpread ?? 0.15,
+    concealer_bed_spread: cfg.concealerBedSpread ?? 15,
     // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
     // see granspeechmask.js's _primaryBedWeights) - live-tunable via
     // 'setConcealerBedRatio' below. Defaults to 0.15 - see
@@ -715,9 +717,9 @@ self.onmessage = (event) => {
       if (concealer) concealer.bedStrategy = msg.value;
       break;
     case 'setConcealerBedSpread':
-      // "Bed spread" slider (debug.html only, 0-1, 'bed' bed strategy only
-      // - see granspeechmask.js's _primaryBedPicks) - same live-read
-      // treatment as setConcealerRankDecay above.
+      // "Bed spread" slider (debug.html only, a plain clip count, 'bed'
+      // bed strategy only - see granspeechmask.js's _primaryBedPicks) -
+      // same live-read treatment as setConcealerRankDecay above.
       if (concealer) concealer.bedSpread = msg.value;
       break;
     case 'setConcealerBedRatio':
