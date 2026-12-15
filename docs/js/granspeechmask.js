@@ -15,7 +15,7 @@
 import { applyFade, applyFadeIn, applyFadeOut } from './audio-utils.js';
 import { featureExtractor } from './mel.js';
 import { deEss } from './deesser.js';
-import { applyConcealingNoise } from './concealer-noise.js';
+import { applyConcealingNoise, spectralBlurConcealer } from './concealer-noise.js';
 import { applyKWeighting } from './k-weighting.js';
 import { findMaxEnergyIndex, rotateToIndex } from './series-start.js';
 
@@ -196,13 +196,18 @@ export class GranSpeechMask {
     // group. Defaults to 0.15 - decorrelated from rankDecay above, each bed
     // strategy keeping its own independent knob/default.
     this.bedSpread = config.concealer_bed_spread ?? 0.15;
-    // "Bed strategy" dropdown - which of the two spreading schemes
-    // getConcealer uses to turn `eligible` into `picks`: 'rank'
-    // (_rankWeightedPicks, see _rankWeights' own docstring) spreads weight
-    // smoothly across every rank at once; 'bed' (default, _primaryBedPicks)
-    // instead always plays exactly one on-hold primary pick plus a flat-
-    // weighted "bed" group mixed in underneath it, sized and balanced by
-    // this.bedSpread/this.bedRatio above/below. Live-tunable via
+    // "Bed strategy" dropdown - which of the three schemes getConcealer
+    // uses to turn `eligible` into `picks`: 'rank' (_rankWeightedPicks, see
+    // _rankWeights' own docstring) spreads weight smoothly across every
+    // rank at once; 'bed' (default, _primaryBedPicks) instead always plays
+    // exactly one on-hold primary pick plus a flat-weighted "bed" group
+    // mixed in underneath it, sized and balanced by this.bedSpread/
+    // this.bedRatio below; 'wiener' plays only the single primary pick
+    // (same as 'bed' with bedSpread 0 - no bed group, this.bedSpread/
+    // this.bedRatio below are unused in this mode) but spectrally blurs
+    // that pick's own audio instead, via this.blurLevel/blurKernelBins/
+    // blurPhaseRandom below (see getConcealer's own wiener branch and
+    // concealer-noise.js's spectralBlurConcealer). Live-tunable via
     // worker-engine.js's 'setConcealerBedStrategy'.
     this.bedStrategy = config.concealer_bed_strategy ?? 'bed';
     // 'bed' bedStrategy only (see _primaryBedWeights) - the primary-vs-bed
@@ -216,6 +221,25 @@ export class GranSpeechMask {
     // rankWeightDb above, just for a plain two-way split instead of N
     // ranks.
     this.bedRatioDb = config.concealer_bed_ratio_db ?? 36;
+    // "Spectral blur" controls (debug.html only - see concealer-noise.js's
+    // spectralBlurConcealer) - 'wiener' bedStrategy only, encapsulating
+    // that mode's own parameters the same way bedSpread/bedRatio above
+    // encapsulate 'bed's. A FREQUENCY-axis-only STFT blur (never temporal -
+    // tried and judged to sound worse) applied to the single primary
+    // pick's audio in getConcealer, not at storage time. blurLevel is the
+    // wet/dry mix (0 = no effect at all, same hard "off" meaning as
+    // bedSpread/bedRatio's own 0 endpoints); blurKernelBins is the
+    // Gaussian kernel's sigma in FFT bins ("the kernel of the
+    // convolution"); blurPhaseRandom is how much of each bin's phase gets
+    // replaced by a random angle (0..1, defaults to 0 - original phase
+    // kept). Only applies under the 'wiener' bed strategy, so blurLevel
+    // defaulting to 0.7 (not 0) is still a no-op unless that strategy is
+    // actually selected. Live-tunable via worker-engine.js's
+    // 'setConcealerBlurLevel'/'setConcealerBlurKernelBins'/
+    // 'setConcealerBlurPhaseRandom'.
+    this.blurLevel = config.concealer_blur_level ?? 0.7;
+    this.blurKernelBins = config.concealer_blur_kernel_bins ?? 6;
+    this.blurPhaseRandom = config.concealer_blur_phase_random ?? 0;
     // "Peak-first alignment" checkbox (debug.html only) -
     // see getConcealer's own pendingSeriesStart comment for the full
     // picture. On by default - settled on after tuning this via
@@ -645,7 +669,8 @@ export class GranSpeechMask {
           // smoothness, not the clip's natural ending.
           let seriesStartClip = applyFadeIn(seriesStartRotated, seriesStartFadeInSize);
           seriesStartClip = applyFadeOut(seriesStartClip, fadeSize);
-          const seriesStartStored = this.concealingNoise > 0 ? applyConcealingNoise(seriesStartClip, this.sr, this.concealingNoise) : seriesStartClip;
+          const seriesStartStored =
+            this.concealingNoise > 0 ? applyConcealingNoise(seriesStartClip, this.sr, this.concealingNoise) : seriesStartClip;
           // Features recomputed from the SAME rotation applied to the
           // non-denoised clipOriginal (matching how `feat` above is always
           // computed from clipOriginal, not the denoised clip) - no
@@ -818,6 +843,19 @@ export class GranSpeechMask {
   }
 
   /**
+   * 'wiener' bedStrategy's own picks builder (see getConcealer/bedStrategy) -
+   * always exactly the single closest-match pick, full weight, no bed group
+   * at all (same result as _primaryBedPicks would give at bedSpread=0, but
+   * without depending on that field - 'wiener' encapsulates its own
+   * parameters, namely blurLevel/blurKernelBins/blurPhaseRandom, applied
+   * afterward in getConcealer rather than here).
+   */
+  _singlePrimaryPick(eligible) {
+    eligible.sort((a, b) => a.distance - b.distance); // rank 0 = closest match
+    return [{ idx: eligible[0].idx, weight: 1 }];
+  }
+
+  /**
    * Primary/bed power-balance crossfade for 'bed' bedStrategy (see
    * _primaryBedPicks above) - ratio 0 is a hard, exact "no bed at all"
    * ([1, 0]) and ratio 1 is the mirror "only bed" ([0, 1]), same hard-
@@ -932,7 +970,9 @@ export class GranSpeechMask {
       const bestIdx = randomIdxRange > 0 ? Math.floor(Math.random() * randomIdxRange) : 0;
       picks = [{ idx: bestIdx, weight: 1 }];
     } else {
-      picks = this.bedStrategy === 'bed' ? this._primaryBedPicks(eligible) : this._rankWeightedPicks(eligible);
+      if (this.bedStrategy === 'bed') picks = this._primaryBedPicks(eligible);
+      else if (this.bedStrategy === 'wiener') picks = this._singlePrimaryPick(eligible);
+      else picks = this._rankWeightedPicks(eligible);
     }
 
     // Output buffer is sized to the closest/primary pick's own clip length
@@ -1010,6 +1050,17 @@ export class GranSpeechMask {
       this.activeSelections.push({ index: idx, remaining: sourceClip.length });
     }
 
+    // 'wiener' bedStrategy only - spectrally blur the single primary pick's
+    // summed audio (picks.length is always 1 in this mode, see
+    // _singlePrimaryPick, so `concealer` here is just that one clip scaled
+    // to the live buffer's level) BEFORE the masterCorrection pass below,
+    // so the final returned audio's loudness still matches the live buffer
+    // exactly regardless of how the blur redistributes energy.
+    const wienerConcealer =
+      this.bedStrategy === 'wiener' && this.blurLevel > 0
+        ? spectralBlurConcealer(concealer, this.sr, this.blurLevel, this.blurKernelBins, this.blurPhaseRandom)
+        : concealer;
+
     // Final corrective pass: measure the ACTUAL level the summed master
     // concealer came out to (same K-weighted+gated metric as every
     // per-pick match above) and rescale the whole buffer by whatever it
@@ -1027,10 +1078,10 @@ export class GranSpeechMask {
     // now matches the live buffer's by construction, regardless of spread,
     // exactly the same way a single full-weight pick (rank 0 alone, where
     // this correction is always ~1x already) always has.
-    const masterMeanSq = gatedMeanSquare(applyKWeighting(concealer, this.sr), this.sr);
+    const masterMeanSq = gatedMeanSquare(applyKWeighting(wienerConcealer, this.sr), this.sr);
     if (masterMeanSq > 0) {
       const masterCorrection = Math.sqrt(liveMeanSq) / Math.sqrt(masterMeanSq);
-      for (let i = 0; i < concealer.length; i++) concealer[i] *= masterCorrection;
+      for (let i = 0; i < wienerConcealer.length; i++) wienerConcealer[i] *= masterCorrection;
     }
 
     const minTimeout = Math.trunc(outLen * this.concealingMinTimeoutRatio);
@@ -1038,6 +1089,6 @@ export class GranSpeechMask {
     this.concealingCountdown =
       maxTimeout > minTimeout ? minTimeout + Math.floor(Math.random() * (maxTimeout - minTimeout)) : minTimeout;
 
-    return { audio: concealer, voiceName: primaryVoiceName, seriesStart: useSeriesStart };
+    return { audio: wienerConcealer, voiceName: primaryVoiceName, seriesStart: useSeriesStart };
   }
 }

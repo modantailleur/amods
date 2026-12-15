@@ -102,6 +102,12 @@ const els = {
   concealerEchoDelayMax: document.getElementById('concealer-echo-delay-max'),
   concealerEchoDelayFill: document.getElementById('concealer-echo-delay-fill'),
   concealerEchoDelayValue: document.getElementById('concealer-echo-delay-value'),
+  concealerBlurLevel: document.getElementById('concealer-blur-level'),
+  concealerBlurLevelValue: document.getElementById('concealer-blur-level-value'),
+  concealerBlurKernelBins: document.getElementById('concealer-blur-kernel-bins'),
+  concealerBlurKernelBinsValue: document.getElementById('concealer-blur-kernel-bins-value'),
+  concealerBlurPhaseRandom: document.getElementById('concealer-blur-phase-random'),
+  concealerBlurPhaseRandomValue: document.getElementById('concealer-blur-phase-random-value'),
   concealerSeriesStartToggle: document.getElementById('concealer-series-start-toggle'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
@@ -850,6 +856,15 @@ async function ensureEngine() {
       concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
       concealerEchoMinDelaySeconds: els.concealerEchoDelayMin ? parseFloat(els.concealerEchoDelayMin.value) : 0.3,
       concealerEchoMaxDelaySeconds: els.concealerEchoDelayMax ? parseFloat(els.concealerEchoDelayMax.value) : 0.3,
+      // "Spectral blur"/"Blur kernel"/"Phase randomization" sliders
+      // (debug.html only, 'wiener' bed strategy only - see
+      // concealer-noise.js's spectralBlurConcealer) - null-safe like
+      // concealerRankDecay above. Defaults to 0.7 - an explicit opt-in
+      // effect (only applies under the 'wiener' bed strategy), tuned by
+      // ear once selected, same as the bed strategy/echo defaults above.
+      concealerBlurLevel: els.concealerBlurLevel ? parseFloat(els.concealerBlurLevel.value) : 0.7,
+      concealerBlurKernelBins: els.concealerBlurKernelBins ? parseFloat(els.concealerBlurKernelBins.value) : 6,
+      concealerBlurPhaseRandom: els.concealerBlurPhaseRandom ? parseFloat(els.concealerBlurPhaseRandom.value) : 0,
       // "Peak-first alignment" checkbox (debug.html only - see
       // granspeechmask.js's pendingSeriesStart/getConcealer) - null-safe
       // like concealerRankDecay above. On by default - settled on after
@@ -1782,18 +1797,23 @@ els.concealingOverlap.addEventListener('input', () => {
 });
 
 // "Bed strategy" dropdown - debug.html only (see granspeechmask.js's
-// _rankWeightedPicks/_primaryBedPicks). Switches which of "Rank decay"
-// ('rank') vs. "Bed spread"/"Concealer/Bed ratio" ('bed') below actually
-// apply - .rank-strategy-dependent/.bed-strategy-dependent rows are only
-// relevant while their own strategy is selected, same hidden-not-removed
-// treatment as updateNoiseTypeDependentVisibility's own rows.
+// _rankWeightedPicks/_primaryBedPicks/_singlePrimaryPick). Switches which
+// of "Rank decay" ('rank') vs. "Bed spread"/"Concealer/Bed ratio" ('bed')
+// vs. "Spectral blur"/"Blur kernel"/"Phase randomization" ('wiener')
+// below actually apply - .rank-strategy-dependent/.bed-strategy-dependent/
+// .wiener-strategy-dependent rows are only relevant while their own
+// strategy is selected, same hidden-not-removed treatment as
+// updateNoiseTypeDependentVisibility's own rows.
 function updateBedStrategyDependentVisibility() {
-  const isBed = els.concealerBedStrategySelect && els.concealerBedStrategySelect.value === 'bed';
+  const strategy = els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'bed';
   document.querySelectorAll('.rank-strategy-dependent').forEach((row) => {
-    row.classList.toggle('is-hidden', isBed);
+    row.classList.toggle('is-hidden', strategy !== 'rank');
   });
   document.querySelectorAll('.bed-strategy-dependent').forEach((row) => {
-    row.classList.toggle('is-hidden', !isBed);
+    row.classList.toggle('is-hidden', strategy !== 'bed');
+  });
+  document.querySelectorAll('.wiener-strategy-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', strategy !== 'wiener');
   });
 }
 
@@ -1894,6 +1914,37 @@ if (DEBUG_MODE && els.concealerEchoDelayMin && els.concealerEchoDelayMax) {
     }
     updateEchoDelayRangeUI();
     if (worker && running) worker.postMessage({ type: 'setConcealerEchoMaxDelay', value: parseFloat(els.concealerEchoDelayMax.value) });
+  });
+}
+
+// "Spectral blur"/"Blur kernel"/"Phase randomization" sliders -
+// debug.html only, 'wiener' bed strategy's own parameters (see
+// concealer-noise.js's spectralBlurConcealer and granspeechmask.js's
+// getConcealer wiener branch) - only relevant while "Wiener filter" is the
+// selected bed strategy (see updateBedStrategyDependentVisibility above).
+// Blur level 0 (default) is exactly no effect at all, regardless of the
+// other two; kernel bins and phase randomization only matter once level is
+// raised above 0.
+if (DEBUG_MODE && els.concealerBlurLevel) {
+  els.concealerBlurLevel.addEventListener('input', () => {
+    els.concealerBlurLevelValue.textContent = els.concealerBlurLevel.value;
+    if (worker && running) worker.postMessage({ type: 'setConcealerBlurLevel', value: parseFloat(els.concealerBlurLevel.value) });
+  });
+}
+if (DEBUG_MODE && els.concealerBlurKernelBins) {
+  els.concealerBlurKernelBins.addEventListener('input', () => {
+    els.concealerBlurKernelBinsValue.textContent = els.concealerBlurKernelBins.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerBlurKernelBins', value: parseFloat(els.concealerBlurKernelBins.value) });
+    }
+  });
+}
+if (DEBUG_MODE && els.concealerBlurPhaseRandom) {
+  els.concealerBlurPhaseRandom.addEventListener('input', () => {
+    els.concealerBlurPhaseRandomValue.textContent = els.concealerBlurPhaseRandom.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerBlurPhaseRandom', value: parseFloat(els.concealerBlurPhaseRandom.value) });
+    }
   });
 }
 

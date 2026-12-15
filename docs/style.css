@@ -349,7 +349,8 @@ h1 {
    so visibility: hidden would just leave a dead gap - collapses instead,
    same as .concealer-dependent etc. below. */
 .rank-strategy-dependent.is-hidden,
-.bed-strategy-dependent.is-hidden {
+.bed-strategy-dependent.is-hidden,
+.wiener-strategy-dependent.is-hidden {
   display: none;
 }
 

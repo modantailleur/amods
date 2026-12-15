@@ -396,3 +396,32 @@ export function noiseShapeConcealer(x, sr, intensity, envelopeSigmaBins = ENVELO
 export function applyConcealingNoise(x, sr, intensity) {
   return CONCEALING_NOISE_MODE === 'noiseShape' ? noiseShapeConcealer(x, sr, intensity) : blurConcealer(x, sr, intensity);
 }
+
+/**
+ * The "Spectral blur" debug.html controls' real entry point - a FREQUENCY-
+ * AXIS-ONLY variant of blurConcealerWithSigmas above (timeSigmaFrames
+ * permanently 0: blurring across time as well was tried and judged to
+ * sound worse, so it's not exposed as a control at all here, unlike
+ * blurConcealer/blurConcealerWithSigmas above which still couple both axes
+ * to one intensity value).
+ *
+ * x: Float32Array of audio in [-1, 1] at sr. level: 0..1 wet/dry mix of the
+ * blurred-and-phase-recombined result against the original clip - the
+ * closest thing to a single "how strong" knob, since the blur itself
+ * (unlike this mix) always fully replaces the magnitude at whatever
+ * kernelBins says, with no partial-strength option of its own.
+ * kernelBins: the Gaussian kernel's sigma, in FFT bins (see this module's
+ * header comment for what a bin is worth in Hz at BLUR_N_FFT/48kHz) - "the
+ * kernel of the convolution" that convolveFreqAxisHalf actually runs,
+ * directly controllable rather than scaled off some other knob.
+ * phaseRandomization: 0..1, same meaning as blurConcealerWithSigmas' own
+ * parameter - 0 keeps each bin's original phase, 1 fully randomizes it.
+ */
+export function spectralBlurConcealer(x, sr, level, kernelBins, phaseRandomization) {
+  if (level <= 0 || kernelBins <= 0) return x;
+  const blurred = blurConcealerWithSigmas(x, sr, kernelBins, 0, phaseRandomization);
+  if (level >= 1) return blurred;
+  const out = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) out[i] = (1 - level) * x[i] + level * blurred[i];
+  return out;
+}

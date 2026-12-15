@@ -174,9 +174,9 @@ async function init(cfg) {
     // independent knob/default.
     concealer_rank_decay: cfg.concealerRankDecay ?? 0.05,
     // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
-    // _rankWeightedPicks vs. _primaryBedPicks) - which of the two spreading
-    // schemes above/below actually applies. Live-tunable via
-    // 'setConcealerBedStrategy' below. Defaults to 'bed' (with
+    // _rankWeightedPicks vs. _primaryBedPicks vs. _singlePrimaryPick) -
+    // which of the three schemes above/below actually applies. Live-
+    // tunable via 'setConcealerBedStrategy' below. Defaults to 'bed' (with
     // concealer_bed_spread/concealer_bed_ratio 0.15 below) - settled on
     // after extensive tuning via debug.html as the real production default,
     // not just a debug-only experiment.
@@ -191,6 +191,19 @@ async function init(cfg) {
     // 'setConcealerBedRatio' below. Defaults to 0.15 - see
     // concealer_bed_strategy just above.
     concealer_bed_ratio: cfg.concealerBedRatio ?? 0.15,
+    // "Spectral blur"/"Blur kernel"/"Phase randomization" sliders
+    // (debug.html only, 'wiener' bed strategy only - see
+    // concealer-noise.js's spectralBlurConcealer and granspeechmask.js's
+    // getConcealer wiener branch) - that strategy's own parameters, the
+    // same way concealer_bed_spread/concealer_bed_ratio above are 'bed's.
+    // Live-tunable via 'setConcealerBlurLevel'/'setConcealerBlurKernelBins'/
+    // 'setConcealerBlurPhaseRandom' below. Defaults to blurLevel 0.7 - an
+    // explicit opt-in effect (only applies under the 'wiener' bed
+    // strategy), tuned by ear once selected, same as the bed strategy
+    // defaults above.
+    concealer_blur_level: cfg.concealerBlurLevel ?? 0.7,
+    concealer_blur_kernel_bins: cfg.concealerBlurKernelBins ?? 6,
+    concealer_blur_phase_random: cfg.concealerBlurPhaseRandom ?? 0,
     // "Peak-first alignment" checkbox (debug.html only -
     // see granspeechmask.js's pendingSeriesStart/getConcealer) - live-
     // tunable via 'setConcealerSeriesStartEnabled' below. On by default -
@@ -203,6 +216,8 @@ async function init(cfg) {
     // real feature is the ConcealerStream-level background bed below
     // (concealing_noise_level/_sensitivity in streamConfig, see
     // speech-shaped-noise.js). The old code stays in the repo, unreachable.
+    // (Not to be confused with concealer_blur_level above, a distinct,
+    // newer feature living entirely inside the 'wiener' bed strategy.)
   };
   concealer = new GranSpeechMask(cfg.sr, concealerConfig, { denoiser: remoteDenoiser, vad: concealerVad });
 
@@ -634,10 +649,10 @@ self.onmessage = (event) => {
       if (concealer) concealer.rankDecay = msg.value;
       break;
     case 'setConcealerBedStrategy':
-      // "Bed strategy" dropdown (debug.html only, 'rank' or 'bed' - see
-      // granspeechmask.js's _rankWeightedPicks/_primaryBedPicks) - same
-      // live-read-inside-getConcealer treatment as setConcealerRankDecay
-      // above.
+      // "Bed strategy" dropdown (debug.html only, 'rank'/'bed'/'wiener' -
+      // see granspeechmask.js's _rankWeightedPicks/_primaryBedPicks/
+      // _singlePrimaryPick) - same live-read-inside-getConcealer treatment
+      // as setConcealerRankDecay above.
       if (concealer) concealer.bedStrategy = msg.value;
       break;
     case 'setConcealerBedSpread':
@@ -682,6 +697,24 @@ self.onmessage = (event) => {
       // was meant to be. No longer sent by main.js; left in place rather
       // than removed (see concealerConfig's own comment in init() above).
       if (concealer) concealer.concealingNoise = msg.value;
+      break;
+    case 'setConcealerBlurLevel':
+      // "Spectral blur" slider (debug.html only, 'wiener' bed strategy
+      // only - see concealer-noise.js's spectralBlurConcealer and
+      // granspeechmask.js's getConcealer wiener branch) - read live inside
+      // getConcealer() every time a selection is made, same
+      // live-read-inside-getConcealer treatment as setConcealerRankDecay
+      // elsewhere in this file (NOT applied at storage time, unlike
+      // setConcealingNoise above).
+      if (concealer) concealer.blurLevel = msg.value;
+      break;
+    case 'setConcealerBlurKernelBins':
+      // "Blur kernel" slider - the Gaussian kernel's sigma, in FFT bins.
+      if (concealer) concealer.blurKernelBins = msg.value;
+      break;
+    case 'setConcealerBlurPhaseRandom':
+      // "Phase randomization" slider.
+      if (concealer) concealer.blurPhaseRandom = msg.value;
       break;
     case 'setConcealingNoiseLevel':
       // The REAL "Concealing noise" slider, now driving the

@@ -97,6 +97,7 @@
           <select id="concealer-bed-strategy-select">
             <option value="rank">Rank-weighted concealers</option>
             <option value="bed" selected>Concealer over bed</option>
+            <option value="wiener">Wiener filter</option>
           </select>
         </div>
         <div class="row rank-strategy-dependent">
@@ -113,6 +114,21 @@
           <label for="concealer-bed-ratio">Concealer/Bed ratio</label>
           <input type="range" id="concealer-bed-ratio" min="0" max="1" step="0.05" value="0.15" />
           <span id="concealer-bed-ratio-value" class="value">0.15</span>
+        </div>
+        <div class="row wiener-strategy-dependent">
+          <label for="concealer-blur-level">Spectral blur</label>
+          <input type="range" id="concealer-blur-level" min="0" max="1" step="0.05" value="0.7" />
+          <span id="concealer-blur-level-value" class="value">0.7</span>
+        </div>
+        <div class="row wiener-strategy-dependent">
+          <label for="concealer-blur-kernel-bins">Blur kernel (bins)</label>
+          <input type="range" id="concealer-blur-kernel-bins" min="0.5" max="20" step="0.5" value="6" />
+          <span id="concealer-blur-kernel-bins-value" class="value">6</span>
+        </div>
+        <div class="row wiener-strategy-dependent">
+          <label for="concealer-blur-phase-random">Phase randomization</label>
+          <input type="range" id="concealer-blur-phase-random" min="0" max="1" step="0.05" value="0" />
+          <span id="concealer-blur-phase-random-value" class="value">0</span>
         </div>
         <div class="row">
           <label for="concealer-echo-decay">Echo decay</label>
