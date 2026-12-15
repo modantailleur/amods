@@ -827,22 +827,21 @@ async function ensureEngine() {
       concealerRankDecay: els.concealerRankDecay ? parseFloat(els.concealerRankDecay.value) : 0.05,
       // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
       // _rankWeightedPicks/_primaryBedPicks) - null-safe like
-      // concealerRankDecay above. Defaults to 'rank' (with concealerRankDecay
-      // 0.05 above) - settled on after tuning this extensively via
-      // debug.html as the real production default, not just a debug-only
-      // experiment.
-      concealerBedStrategy: els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'rank',
+      // concealerRankDecay above. Defaults to 'bed' (with concealerBedSpread
+      // 0.15 and concealerBedRatio 0.15 below) - settled on after tuning
+      // this extensively via debug.html as the real production default, not
+      // just a debug-only experiment.
+      concealerBedStrategy: els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'bed',
       // "Bed spread" (debug.html only, 'bed' bed strategy only - see
       // granspeechmask.js's _primaryBedPicks) - null-safe like
-      // concealerRankDecay above. Defaults to 1.0 (every remaining eligible
-      // concealer joins the bed) - decorrelated from concealerRankDecay
-      // above.
-      concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 1.0,
+      // concealerRankDecay above. Defaults to 0.15 - decorrelated from
+      // concealerRankDecay above.
+      concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 0.15,
       // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
       // see granspeechmask.js's _primaryBedWeights) - null-safe like
-      // concealerRankDecay above. Defaults to 0.3 - see concealerBedStrategy
+      // concealerRankDecay above. Defaults to 0.15 - see concealerBedStrategy
       // just above.
-      concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.3,
+      concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.15,
       // "Echo decay"/"Echo delay range" (debug.html only - see
       // concealer-echo.js) - null-safe like concealerRankDecay above.
       // Defaults to 0.3 decay, min===max delay of 0.3s - settled on after
@@ -853,9 +852,9 @@ async function ensureEngine() {
       concealerEchoMaxDelaySeconds: els.concealerEchoDelayMax ? parseFloat(els.concealerEchoDelayMax.value) : 0.3,
       // "Peak-first alignment" checkbox (debug.html only - see
       // granspeechmask.js's pendingSeriesStart/getConcealer) - null-safe
-      // like concealerRankDecay above. Off by default - an explicit opt-in
-      // A/B toggle to test its effect, not a tuned production default.
-      concealerSeriesStartEnabled: Boolean(els.concealerSeriesStartToggle && els.concealerSeriesStartToggle.checked),
+      // like concealerRankDecay above. On by default - settled on after
+      // tuning this via debug.html, same as the bed strategy defaults above.
+      concealerSeriesStartEnabled: els.concealerSeriesStartToggle ? els.concealerSeriesStartToggle.checked : true,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.

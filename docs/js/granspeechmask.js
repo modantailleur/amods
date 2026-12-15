@@ -193,10 +193,9 @@ export class GranSpeechMask {
     // 'setConcealerBedSpread') - 'bed' bedStrategy only (see
     // _primaryBedPicks below) - what fraction of the remaining eligible
     // queue (after the on-hold primary pick) joins the flat-weighted bed
-    // group. Defaults to 1.0 (every remaining eligible concealer joins the
-    // bed) - decorrelated from rankDecay above, each bed strategy keeping
-    // its own independent knob/default.
-    this.bedSpread = config.concealer_bed_spread ?? 1.0;
+    // group. Defaults to 0.15 - decorrelated from rankDecay above, each bed
+    // strategy keeping its own independent knob/default.
+    this.bedSpread = config.concealer_bed_spread ?? 0.15;
     // "Bed strategy" dropdown - which of the two spreading schemes
     // getConcealer uses to turn `eligible` into `picks`: 'rank'
     // (_rankWeightedPicks, see _rankWeights' own docstring) spreads weight
@@ -205,13 +204,13 @@ export class GranSpeechMask {
     // weighted "bed" group mixed in underneath it, sized and balanced by
     // this.bedSpread/this.bedRatio above/below. Live-tunable via
     // worker-engine.js's 'setConcealerBedStrategy'.
-    this.bedStrategy = config.concealer_bed_strategy ?? 'rank';
+    this.bedStrategy = config.concealer_bed_strategy ?? 'bed';
     // 'bed' bedStrategy only (see _primaryBedWeights) - the primary-vs-bed
     // power balance, 0 = no bed at all (regardless of this.bedSpread), 1 =
     // only bed (the primary pick is still selected/put on hold, just
-    // silent). Live-tunable via 'setConcealerBedRatio'. Defaults to 0.3,
+    // silent). Live-tunable via 'setConcealerBedRatio'. Defaults to 0.15,
     // same reasoning as bedSpread/bedStrategy above.
-    this.bedRatio = config.concealer_bed_ratio ?? 0.3;
+    this.bedRatio = config.concealer_bed_ratio ?? 0.15;
     // dB range _primaryBedWeights crossfades the primary/bed power balance
     // over, between bedRatio's hard 0/1 endpoints - same role/magnitude as
     // rankWeightDb above, just for a plain two-way split instead of N
@@ -219,11 +218,10 @@ export class GranSpeechMask {
     this.bedRatioDb = config.concealer_bed_ratio_db ?? 36;
     // "Peak-first alignment" checkbox (debug.html only) -
     // see getConcealer's own pendingSeriesStart comment for the full
-    // picture. Off by default - this is an explicit opt-in A/B toggle to
-    // test its effect on perceived masking latency, not a tuned
-    // production default like the knobs above. Live-tunable via
+    // picture. On by default - settled on after tuning this via
+    // debug.html, same as the bed strategy defaults above. Live-tunable via
     // worker-engine.js's 'setConcealerSeriesStartEnabled'.
-    this.seriesStartEnabled = config.concealer_series_start_enabled ?? false;
+    this.seriesStartEnabled = config.concealer_series_start_enabled ?? true;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);

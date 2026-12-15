@@ -176,27 +176,27 @@ async function init(cfg) {
     // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
     // _rankWeightedPicks vs. _primaryBedPicks) - which of the two spreading
     // schemes above/below actually applies. Live-tunable via
-    // 'setConcealerBedStrategy' below. Defaults to 'rank' (with
-    // concealer_rank_decay 0.05 above) - settled on after extensive tuning
-    // via debug.html as the real production default, not just a
-    // debug-only experiment.
-    concealer_bed_strategy: cfg.concealerBedStrategy ?? 'rank',
+    // 'setConcealerBedStrategy' below. Defaults to 'bed' (with
+    // concealer_bed_spread/concealer_bed_ratio 0.15 below) - settled on
+    // after extensive tuning via debug.html as the real production default,
+    // not just a debug-only experiment.
+    concealer_bed_strategy: cfg.concealerBedStrategy ?? 'bed',
     // "Bed spread" (debug.html only, 'bed' bed strategy only - see
     // granspeechmask.js's _primaryBedPicks) - live-tunable via
-    // 'setConcealerBedSpread' below. Defaults to 1.0 (every remaining
-    // eligible concealer joins the bed) - decorrelated from
+    // 'setConcealerBedSpread' below. Defaults to 0.15 - decorrelated from
     // concealer_rank_decay above.
-    concealer_bed_spread: cfg.concealerBedSpread ?? 1.0,
+    concealer_bed_spread: cfg.concealerBedSpread ?? 0.15,
     // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
     // see granspeechmask.js's _primaryBedWeights) - live-tunable via
-    // 'setConcealerBedRatio' below. Defaults to 0.3 - see
+    // 'setConcealerBedRatio' below. Defaults to 0.15 - see
     // concealer_bed_strategy just above.
-    concealer_bed_ratio: cfg.concealerBedRatio ?? 0.3,
+    concealer_bed_ratio: cfg.concealerBedRatio ?? 0.15,
     // "Peak-first alignment" checkbox (debug.html only -
     // see granspeechmask.js's pendingSeriesStart/getConcealer) - live-
-    // tunable via 'setConcealerSeriesStartEnabled' below. Off by default -
-    // an explicit opt-in A/B toggle, not a tuned production default.
-    concealer_series_start_enabled: cfg.concealerSeriesStartEnabled ?? false,
+    // tunable via 'setConcealerSeriesStartEnabled' below. On by default -
+    // settled on after tuning this via debug.html, same as the bed
+    // strategy defaults above.
+    concealer_series_start_enabled: cfg.concealerSeriesStartEnabled ?? true,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
