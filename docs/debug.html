@@ -34,6 +34,16 @@
     <div class="row">
       <label><input type="checkbox" id="speaker-mode-toggle" /> Echo cancelation (for speakers)</label>
     </div>
+    <div class="row">
+      <label for="trigger-interval-select">Decision interval</label>
+      <select id="trigger-interval-select" title="How often a fresh speech/no-speech decision is made. The VAD always analyzes the last 50ms of audio either way - this only controls how often it re-checks, trading reaction latency for a steadier decision.">
+        <option value="10">10 ms</option>
+        <option value="20">20 ms</option>
+        <option value="30">30 ms</option>
+        <option value="40">40 ms</option>
+        <option value="50" selected>50 ms</option>
+      </select>
+    </div>
   </section>
 
   <div class="section-group">

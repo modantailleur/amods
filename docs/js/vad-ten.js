@@ -16,14 +16,36 @@ import { resampleLinear } from './resample.js';
 
 const VAD_SR = 16000; // TEN VAD's fixed sampling rate (see the .py wrapper's own vad_sr)
 const HOP_SIZE = 256; // matches src/amods/models/vad.py's TenVAD(hop_size=256)
+// "Decision interval" (debug.html/index.html's Audio devices section) - see
+// `windowed` below for the full picture.
+const WINDOW_SECONDS = 0.05;
 
 export class TenVAD {
-  /** @param {object} opts - { logitThreshold, sr, name, debug } */
-  constructor({ logitThreshold = null, sr = 16000, name = '?', debug = false } = {}) {
+  /**
+   * @param {object} opts - { logitThreshold, sr, name, debug, windowed }
+   * `windowed` (default false): opts into a continuous, cross-call trailing
+   * average of the last ~WINDOW_SECONDS worth of hop probabilities, backed
+   * by a leftover-sample buffer that also carries across calls - see
+   * predict()'s own comment for why this exists and why it's opt-in rather
+   * than this class's only mode. Only worker-engine.js's sourceVad/noiseVad
+   * (the real-time, per-trigger-chunk instances - see stream.js's
+   * processChunk) pass this; concealerVad (used on complete, independent
+   * memory candidate clips, never on a live trigger-chunk stream - see
+   * granspeechmask.js's _feedMemory) deliberately keeps the original
+   * per-call-only behavior, where carrying anything across calls would mean
+   * leaking a few stale samples/probabilities from one candidate clip's
+   * tail into an unrelated NEXT candidate's own VAD decision.
+   */
+  constructor({ logitThreshold = null, sr = 16000, name = '?', debug = false, windowed = false } = {}) {
     this.sr = sr;
     this.logitThreshold = logitThreshold;
     this.name = name; // DIAGNOSTIC - see predict()'s [VADDIAG] logging below
     this.debug = debug; // DIAGNOSTIC gate - only worker-engine.js's debugTelemetry (i.e. debug.html) sessions pass true, so index.html never logs any of this
+    this.windowed = windowed;
+    // Only meaningful while windowed - see predict()'s own comment.
+    this._leftover = new Float32Array(0);
+    this._historyHops = Math.max(1, Math.round((WINDOW_SECONDS * VAD_SR) / HOP_SIZE));
+    this._probHistory = [];
     this.__callCount = 0; // DIAGNOSTIC
     // Health-summary stats - ALWAYS tracked (not gated behind `debug` above),
     // since worker-engine.js's periodic [HEALTH] log (see its own comment)
@@ -76,50 +98,116 @@ export class TenVAD {
   }
 
   /**
+   * Runs one HOP_SIZE frame through the WASM model and returns its raw
+   * speech probability. Shared by both predict() paths below.
+   */
+  _processHop(frame) {
+    const base = this._audioPtr >> 1; // int16 element index, not byte offset
+    // Re-read HEAP16 fresh every frame (not hoisted above any caller's loop)
+    // - if the WASM instance's memory ever grows (Emscripten's
+    // ALLOW_MEMORY_GROWTH reallocates the whole buffer when it does), a
+    // reference captured before that point would silently point at a
+    // detached, stale buffer.
+    const heap16 = this.module.HEAP16;
+    for (let i = 0; i < HOP_SIZE; i++) {
+      // float [-1,1] -> int16, matching the Python wrapper's
+      // `np.clip(x, -1, 1)` then `(x * 32767).astype('int16')` exactly
+      // (astype truncates toward zero, hence Math.trunc here, not round).
+      const s = Math.max(-1, Math.min(1, frame[i]));
+      heap16[base + i] = Math.trunc(s * 32767);
+    }
+    const rc = this.module._ten_vad_process(this.handle, this._audioPtr, HOP_SIZE, this._probPtr, this._flagPtr);
+    if (rc !== 0) throw new Error('ten_vad_process failed');
+    // HEAPF32 is a 4-byte-per-element view of the same buffer as the
+    // byte-addressed _probPtr, hence >> 2 (see the constructor's HEAP32 note).
+    return this.module.HEAPF32[this._probPtr >> 2];
+  }
+
+  /**
    * x: Float32Array of audio in [-1, 1] at this.sr.
    * Returns bool (speech?) based on mean(frame_is_speech) > logitThreshold,
    * or the raw speech ratio if logitThreshold is null - matching the
    * Python wrapper's contract exactly (and SileroVAD's, for drop-in parity).
+   *
+   * Two modes (see this.windowed, set once at construction):
+   *
+   * - Default (concealerVad): each call is self-contained - resample, trim
+   *   any remainder from the FRONT (same convention as vad-silero.js/the
+   *   Python wrapper - keeps the most recent, freshest audio), run every
+   *   complete hop this call's own audio contains, and average just those.
+   *   Nothing carries to the next call. Correct for concealerVad because
+   *   each call is a complete, independent candidate clip, not a slice of
+   *   one continuous stream (see granspeechmask.js's _feedMemory) - there
+   *   is no "next call" this one should feed into.
+   *
+   * - windowed (sourceVad/noiseVad): real-time callers can pass arbitrarily
+   *   small per-call chunks (see stream.js's processChunk and the "Reaction
+   *   interval" control in main.js) - far smaller, in the extreme, than one
+   *   HOP_SIZE. The model's own hidden state (this.handle) is a STREAMING,
+   *   cross-call recurrent state, advanced by exactly one real hop of audio
+   *   per _ten_vad_process call - so a hop must never be fed through it
+   *   more than once, or be skipped. Trimming-from-front like the default
+   *   path would silently DISCARD unprocessed audio every call once chunks
+   *   get small (worse the smaller the chunk), and - critically - letting
+   *   two overlapping calls' hops both pass through _ten_vad_process would
+   *   feed the SAME real audio through the model's recurrent state twice,
+   *   corrupting it (confirmed directly: feeding an overlapping 50ms
+   *   sliding window through plain per-call predict() every 10ms collapsed
+   *   sourceVad's trueRate from ~0.63 to ~0.07 on the same test audio - the
+   *   state was being driven by stale, already-seen hops, not fresh ones).
+   *   Instead: this._leftover carries any not-yet-complete-hop remainder
+   *   across calls (every sample is fed through the model in order, exactly
+   *   once, regardless of how unevenly the caller chunks it), and each
+   *   newly-completed hop's own probability is pushed onto this._probHistory,
+   *   a FIFO capped at this._historyHops (≈WINDOW_SECONDS worth) - the
+   *   reported speechRatio is always that history's own average, which is
+   *   what gives "the VAD always sees ~50ms, but reacts as often as the
+   *   chunk size allows": a call with too little new audio for even one
+   *   full hop yet just reports the existing history unchanged, rather than
+   *   a vacuous "no speech".
    */
   async predict(x) {
     await this._ready;
-    if (x.length === 0) return this.logitThreshold !== null ? false : 0.0;
+    if (!this.windowed) {
+      if (x.length === 0) return this.logitThreshold !== null ? false : 0.0;
+      let audio = x;
+      if (this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
+      const remainder = audio.length % HOP_SIZE;
+      const trimmed = remainder !== 0 ? audio.subarray(remainder) : audio;
+      const nFrames = Math.floor(trimmed.length / HOP_SIZE);
+      if (nFrames === 0) return this.logitThreshold !== null ? false : 0.0;
+      let sum = 0;
+      for (let f = 0; f < nFrames; f++) {
+        sum += this._processHop(trimmed.subarray(f * HOP_SIZE, (f + 1) * HOP_SIZE));
+      }
+      return this._finish(sum / nFrames);
+    }
 
     let audio = x;
-    if (this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
-
-    // Cut from the beginning if not an exact multiple of HOP_SIZE, same
-    // convention as vad-silero.js/the Python wrapper (keeps the most
-    // recent, freshest audio).
-    const remainder = audio.length % HOP_SIZE;
-    const trimmed = remainder !== 0 ? audio.subarray(remainder) : audio;
-    const nFrames = Math.floor(trimmed.length / HOP_SIZE);
-    if (nFrames === 0) return this.logitThreshold !== null ? false : 0.0;
-
-    const base = this._audioPtr >> 1; // int16 element index, not byte offset
-    let sum = 0;
+    if (x.length > 0 && this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
+    const combined = new Float32Array(this._leftover.length + audio.length);
+    combined.set(this._leftover);
+    combined.set(audio, this._leftover.length);
+    const nFrames = Math.floor(combined.length / HOP_SIZE);
+    this._leftover = combined.slice(nFrames * HOP_SIZE);
     for (let f = 0; f < nFrames; f++) {
-      const frame = trimmed.subarray(f * HOP_SIZE, (f + 1) * HOP_SIZE);
-      // Re-read HEAP16 fresh every frame (not hoisted above the loop) - if
-      // the WASM instance's memory ever grows (Emscripten's
-      // ALLOW_MEMORY_GROWTH reallocates the whole buffer when it does), a
-      // reference captured before that point would silently point at a
-      // detached, stale buffer.
-      const heap16 = this.module.HEAP16;
-      for (let i = 0; i < HOP_SIZE; i++) {
-        // float [-1,1] -> int16, matching the Python wrapper's
-        // `np.clip(x, -1, 1)` then `(x * 32767).astype('int16')` exactly
-        // (astype truncates toward zero, hence Math.trunc here, not round).
-        const s = Math.max(-1, Math.min(1, frame[i]));
-        heap16[base + i] = Math.trunc(s * 32767);
-      }
-      const rc = this.module._ten_vad_process(this.handle, this._audioPtr, HOP_SIZE, this._probPtr, this._flagPtr);
-      if (rc !== 0) throw new Error('ten_vad_process failed');
-      // HEAPF32 is a 4-byte-per-element view of the same buffer as the
-      // byte-addressed _probPtr, hence >> 2 (see the constructor's HEAP32 note).
-      sum += this.module.HEAPF32[this._probPtr >> 2];
+      const prob = this._processHop(combined.subarray(f * HOP_SIZE, (f + 1) * HOP_SIZE));
+      this._probHistory.push(prob);
+      if (this._probHistory.length > this._historyHops) this._probHistory.shift();
     }
-    const speechRatio = sum / nFrames;
+    // No new complete hop yet (chunk smaller than one hop, or not enough
+    // leftover+new audio to finish one) - report the trailing average
+    // unchanged rather than a vacuous "no speech"; empty history (right at
+    // startup, before even one hop's worth of audio has arrived) falls back
+    // to 0, same cold-start behavior as the non-windowed path above.
+    const speechRatio = this._probHistory.length > 0
+      ? this._probHistory.reduce((a, b) => a + b, 0) / this._probHistory.length
+      : 0;
+    return this._finish(speechRatio);
+  }
+
+  /** Shared tail of both predict() paths - health stats + diagnostic logging, then the bool/ratio result. */
+  _finish(speechRatio) {
     const result = this.logitThreshold !== null ? speechRatio > this.logitThreshold : speechRatio;
 
     // Health-summary stats - always updated, see the constructor's note.

@@ -413,7 +413,13 @@ export class ConcealerStream {
     // setConcealerEnabled's own comment): a real disconnect, not just a
     // muted output. lastVoiceActivity (debug viz only) just stays false.
     if (this.concealerEnabled) {
-      const voiceActivity = await this.sourceVad.predict(cancelledX); // forecast === cancelledX (identity forecaster)
+      // forecast === cancelledX (identity forecaster) - sourceVad itself
+      // handles seeing a steady ~50ms trailing window regardless of how
+      // small cancelledX is (see vad-ten.js/vad-silero.js's own `windowed`
+      // mode, constructed with windowed: true for this instance - see
+      // worker-engine.js's init()), so this file doesn't need its own
+      // windowing logic.
+      const voiceActivity = await this.sourceVad.predict(cancelledX);
       this.lastVoiceActivity = voiceActivity;
       // updateMemory runs every chunk regardless of voice activity - not just
       // while getConcealer's own voice-active branch runs - so that once a

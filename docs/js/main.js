@@ -79,6 +79,7 @@ const els = {
   feedbackWarning: document.getElementById('feedback-warning'),
   outputSinkWarning: document.getElementById('output-sink-warning'),
   speakerModeToggle: document.getElementById('speaker-mode-toggle'),
+  triggerIntervalSelect: document.getElementById('trigger-interval-select'),
   vadTypeSelect: document.getElementById('vad-type-select'),
   concealingRate: document.getElementById('concealing-rate'),
   concealingRateValue: document.getElementById('concealing-rate-value'),
@@ -201,6 +202,16 @@ let denoiserWorker = null; // separate Worker/thread for denoiser inference - se
 let running = false; // a session (mic or debug replay) exists - true whether it's actively playing OR paused; only stop() clears it
 let paused = false; // the existing session's AudioContext is suspended (see pause() and play()'s resume branch) - the worker/concealer/memory queue stay fully alive and untouched, only real-time chunk delivery halts
 let activeSource = null; // 'mic' | 'debug' | null (idle) - which source currently feeds the one shared engine; see connectSource()
+// "Decision interval" (Audio devices section) - how many samples make up
+// one chunk for this session, read once from els.triggerIntervalSelect in
+// ensureEngine (same fixed-for-the-session treatment as speakerModeToggle),
+// defaulting to CHUNK_SIZE_AT_48K's own 50ms value. Everything downstream
+// that used to assume CHUNK_SIZE_AT_48K directly (the worklet's own
+// accumulation size, the AEC subdivision, the config sent to the worker,
+// the spectrogram's columns-per-second, the "in" latency readout) reads
+// this instead, so picking a smaller interval actually shrinks all of them
+// together, not just the number shown in the dropdown.
+let currentChunkSize = CHUNK_SIZE_AT_48K;
 let debugMode = false; // true while the current session's input is DEBUG_AUDIO_PATH instead of the mic - kept in sync with activeSource === 'debug' for any other code still reading it
 let debugElapsedTimer = null;
 
@@ -647,7 +658,14 @@ async function ensureEngine() {
   audioContext = new AudioContext();
   const sr = audioContext.sampleRate;
 
-  // Each chunk is CHUNK_SIZE_AT_48K SAMPLES, not a fixed duration - its
+  // "Decision interval" (Audio devices section) - fixed for the session,
+  // same reasoning as speakerModeOn just below (read once here, not
+  // touched again until the next Start - see currentChunkSize's own
+  // declaration for what downstream this feeds).
+  const triggerIntervalMs = els.triggerIntervalSelect ? parseInt(els.triggerIntervalSelect.value, 10) : 50;
+  currentChunkSize = Math.round((triggerIntervalMs / 50) * CHUNK_SIZE_AT_48K);
+
+  // Each chunk is currentChunkSize SAMPLES, not a fixed duration - its
   // actual length in time depends on the real device sample rate (see
   // CHUNK_SIZE_AT_48K's own comment), so columns-per-second needs sr to
   // be known precisely rather than assumed. SPECTROGRAM_TARGET_SECONDS
@@ -656,7 +674,7 @@ async function ensureEngine() {
   // produces one new column per chunk either way, see worker-engine.js)
   // is set once here, not touched again per redraw.
   if (specViews) {
-    const columnsPerSecond = sr / CHUNK_SIZE_AT_48K;
+    const columnsPerSecond = sr / currentChunkSize;
     specViews.mic.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
     if (specViews.micAec) specViews.micAec.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
     specViews.concealer.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
@@ -675,14 +693,14 @@ async function ensureEngine() {
   // Start. 0 (Speaker mode off) disables worklet-processor.js's finer-
   // grained capture tap entirely - see its own aecChunkSize comment.
   const speakerModeOn = Boolean(els.speakerModeToggle && els.speakerModeToggle.checked);
-  const aecChunkSize = speakerModeOn ? Math.round(CHUNK_SIZE_AT_48K / AEC_CAPTURE_SUBDIVISIONS) : 0;
+  const aecChunkSize = speakerModeOn ? Math.round(currentChunkSize / AEC_CAPTURE_SUBDIVISIONS) : 0;
 
   await audioContext.audioWorklet.addModule('./js/worklet-processor.js');
   workletNode = new AudioWorkletNode(audioContext, 'concealer-worklet-processor', {
     numberOfInputs: 1,
     numberOfOutputs: 1,
     outputChannelCount: [1],
-    processorOptions: { chunkSize: CHUNK_SIZE_AT_48K, outputRingSize: sr * 2, aecChunkSize },
+    processorOptions: { chunkSize: currentChunkSize, outputRingSize: sr * 2, aecChunkSize },
   });
 
   worker = new Worker('./js/worker-engine.js', { type: 'module' });
@@ -898,7 +916,7 @@ async function ensureEngine() {
       // So worker-engine.js's handleAecChunk knows how large a block to
       // reassemble from the finer-grained aecChunk slices before handing
       // it to the rest of the pipeline - see that function's own comment.
-      chunkSize: CHUNK_SIZE_AT_48K,
+      chunkSize: currentChunkSize,
       // Always the safe production default here, regardless of what the
       // debug toggles currently show - this engine is shared by BOTH mic and
       // debug sessions (see connectSource()), and ensureEngine() runs once,
@@ -1251,6 +1269,7 @@ function setControlsEnabled(enabled) {
   els.vadTypeSelect.disabled = !enabled; // same reasoning as denoiserSelect - the backend is fixed for a session's lifetime, no live-switching mid-session
   els.noiseVadTypeSelect.disabled = !enabled; // same reasoning - the noise-purity VAD's backend is also fixed for a session's lifetime
   if (els.speakerModeToggle) els.speakerModeToggle.disabled = !enabled; // same reasoning - the worker's EchoCanceller instance is constructed once at session init() (see worker-engine.js), not live-switchable mid-session
+  if (els.triggerIntervalSelect) els.triggerIntervalSelect.disabled = !enabled; // same reasoning - the worklet/worker's chunk size is fixed at session init() (currentChunkSize), not live-switchable mid-session
   els.pingBtn.disabled = !enabled;
   // Concealing rate, concealer memory rate, concealing smoothness,
   // concealing overlap, concealing noise, and concealer level stay enabled
@@ -1280,12 +1299,14 @@ function updateStatus(status, timing) {
   // Input latency: the Web Audio API has no direct equivalent of
   // PortAudio's input_stream.latency, but the mic->worker handoff has a
   // real, always-known contribution of its own - the worklet only forwards
-  // a chunk once CHUNK_SIZE_AT_48K samples have accumulated. On top of
-  // that, MediaStreamTrack.getSettings().latency reports the browser/OS's
-  // own hardware capture latency where available (reliability varies a lot
-  // by platform - e.g. often unpopulated for real devices on Linux), so
-  // it's added in only when present rather than assumed to be 0.
-  const bufferMs = audioContext ? (CHUNK_SIZE_AT_48K / audioContext.sampleRate) * 1000 : 0;
+  // a chunk once currentChunkSize samples have accumulated (see its own
+  // "Decision interval" comment - this shrinks along with it, which is the
+  // whole point of that control). On top of that, MediaStreamTrack.
+  // getSettings().latency reports the browser/OS's own hardware capture
+  // latency where available (reliability varies a lot by platform - e.g.
+  // often unpopulated for real devices on Linux), so it's added in only
+  // when present rather than assumed to be 0.
+  const bufferMs = audioContext ? (currentChunkSize / audioContext.sampleRate) * 1000 : 0;
   const track = micStream ? micStream.getAudioTracks()[0] : null;
   const settings = track && track.getSettings ? track.getSettings() : {};
   const hwLatencyMs = typeof settings.latency === 'number' ? settings.latency * 1000 : 0;

@@ -8,15 +8,31 @@ import { resampleLinear } from './resample.js';
 
 const VAD_SR = 16000; // Silero VAD's fixed sampling rate
 const FRAME_SIZE = 512; // samples per frame at 16kHz
+// "Decision interval" (debug.html/index.html's Audio devices section) - see
+// `windowed` below for the full picture; same role as vad-ten.js's own
+// WINDOW_SECONDS.
+const WINDOW_SECONDS = 0.05;
 
 export class SileroVAD {
-  /** @param {ort.InferenceSession} session - loaded from silero_vad.onnx */
-  constructor(session, { logitThreshold = null, sr = 16000, name = '?', debug = false } = {}) {
+  /**
+   * @param {ort.InferenceSession} session - loaded from silero_vad.onnx
+   * @param {object} opts - { logitThreshold, sr, name, debug, windowed }
+   * See vad-ten.js's own constructor/predict() comments for the full
+   * rationale behind `windowed` (default false) - this class mirrors that
+   * design exactly, just with FRAME_SIZE/the ONNX session's recurrent
+   * `state` tensor in place of HOP_SIZE/the WASM handle.
+   */
+  constructor(session, { logitThreshold = null, sr = 16000, name = '?', debug = false, windowed = false } = {}) {
     this.session = session;
     this.sr = sr;
     this.logitThreshold = logitThreshold;
     this.name = name; // DIAGNOSTIC - see predict()'s [VADDIAG] logging below
     this.debug = debug; // DIAGNOSTIC gate - only worker-engine.js's debugTelemetry (i.e. debug.html) sessions pass true, so index.html never logs any of this
+    this.windowed = windowed;
+    // Only meaningful while windowed - see predict()'s own comment.
+    this._leftover = new Float32Array(0);
+    this._historyFrames = Math.max(1, Math.round((WINDOW_SECONDS * VAD_SR) / FRAME_SIZE));
+    this._probHistory = [];
     this.__callCount = 0; // DIAGNOSTIC
     // Health-summary stats - ALWAYS tracked (not gated behind `debug` above),
     // since worker-engine.js's periodic [HEALTH] log runs on every session,
@@ -36,37 +52,69 @@ export class SileroVAD {
   }
 
   /**
+   * Runs one FRAME_SIZE frame through the ONNX graph, advancing this.state,
+   * and returns its raw speech probability. Shared by both predict() paths
+   * below (note: unlike some public silero_vad.onnx exports, this graph's
+   * only inputs are `input` and `state` (verified via onnx.load) - no `sr`
+   * tensor, since it's fixed to 16kHz at export time).
+   */
+  async _processFrame(frame) {
+    const inputTensor = new ort.Tensor('float32', Float32Array.from(frame), [1, FRAME_SIZE]);
+    const feeds = { input: inputTensor, state: this.state };
+    const results = await this.session.run(feeds);
+    this.state = results.stateN;
+    return results.output.data[0];
+  }
+
+  /**
    * x: Float32Array of audio in [-1, 1] at this.sr.
    * Returns bool (speech?) based on mean(frame_is_speech) > logitThreshold,
    * or the raw speech ratio if logitThreshold is null - matching the
    * Python wrapper's contract exactly.
+   *
+   * Two modes (see this.windowed, set once at construction) - mirrors
+   * vad-ten.js's predict() exactly; see its own comment for the full
+   * rationale (recurrent `state` must never see the same real audio twice,
+   * which is what a naive overlapping-window call would do).
    */
   async predict(x) {
-    if (x.length === 0) return false;
+    if (!this.windowed) {
+      if (x.length === 0) return false;
+      let audio = x;
+      if (this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
+      // Cut from the beginning if not an exact multiple of FRAME_SIZE, same
+      // as the Python wrapper (keeps the most recent, freshest audio).
+      const remainder = audio.length % FRAME_SIZE;
+      const trimmed = remainder !== 0 ? audio.subarray(remainder) : audio;
+      const nFrames = Math.floor(trimmed.length / FRAME_SIZE);
+      if (nFrames === 0) return this.logitThreshold !== null ? false : 0.0;
+      let sum = 0;
+      for (let f = 0; f < nFrames; f++) {
+        sum += await this._processFrame(trimmed.subarray(f * FRAME_SIZE, (f + 1) * FRAME_SIZE));
+      }
+      return this._finish(sum / nFrames);
+    }
 
     let audio = x;
-    if (this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
-
-    // Cut from the beginning if not an exact multiple of FRAME_SIZE, same
-    // as the Python wrapper (keeps the most recent, freshest audio).
-    const remainder = audio.length % FRAME_SIZE;
-    const trimmed = remainder !== 0 ? audio.subarray(remainder) : audio;
-    const nFrames = Math.floor(trimmed.length / FRAME_SIZE);
-    if (nFrames === 0) return this.logitThreshold !== null ? false : 0.0;
-
-    // Note: unlike some public silero_vad.onnx exports, this graph's only
-    // inputs are `input` and `state` (verified via onnx.load) - no `sr`
-    // tensor, since it's fixed to 16kHz at export time.
-    let sum = 0;
+    if (x.length > 0 && this.sr !== VAD_SR) audio = resampleLinear(audio, this.sr, VAD_SR);
+    const combined = new Float32Array(this._leftover.length + audio.length);
+    combined.set(this._leftover);
+    combined.set(audio, this._leftover.length);
+    const nFrames = Math.floor(combined.length / FRAME_SIZE);
+    this._leftover = combined.slice(nFrames * FRAME_SIZE);
     for (let f = 0; f < nFrames; f++) {
-      const frame = trimmed.subarray(f * FRAME_SIZE, (f + 1) * FRAME_SIZE);
-      const inputTensor = new ort.Tensor('float32', Float32Array.from(frame), [1, FRAME_SIZE]);
-      const feeds = { input: inputTensor, state: this.state };
-      const results = await this.session.run(feeds);
-      this.state = results.stateN;
-      sum += results.output.data[0];
+      const prob = await this._processFrame(combined.subarray(f * FRAME_SIZE, (f + 1) * FRAME_SIZE));
+      this._probHistory.push(prob);
+      if (this._probHistory.length > this._historyFrames) this._probHistory.shift();
     }
-    const speechRatio = sum / nFrames;
+    const speechRatio = this._probHistory.length > 0
+      ? this._probHistory.reduce((a, b) => a + b, 0) / this._probHistory.length
+      : 0;
+    return this._finish(speechRatio);
+  }
+
+  /** Shared tail of both predict() paths - health stats + diagnostic logging, then the bool/ratio result. */
+  _finish(speechRatio) {
     const result = this.logitThreshold !== null ? speechRatio > this.logitThreshold : speechRatio;
 
     // Health-summary stats - always updated, see the constructor's note.

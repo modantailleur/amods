@@ -116,20 +116,31 @@ async function init(cfg) {
       return new TenVAD(opts);
     };
     [sourceVad, concealerVad, noiseVad] = await Promise.all([
-      makeVad(cfg.vadType === 'silero' ? 'silero' : 'ten', { logitThreshold: cfg.concealingThreshold, sr: cfg.sr, name: 'source', debug: debugTelemetry }),
+      // windowed: true - "Decision interval" (see main.js's trigger-
+      // interval-select/stream.js's processChunk) can call predict() with
+      // chunks far smaller than one VAD frame; this makes sourceVad report
+      // a continuous, cross-call trailing ~50ms average instead of a
+      // vacuous/corrupted per-call decision - see vad-ten.js/vad-silero.js's
+      // own `windowed` comment for the full rationale.
+      makeVad(cfg.vadType === 'silero' ? 'silero' : 'ten', { logitThreshold: cfg.concealingThreshold, sr: cfg.sr, name: 'source', debug: debugTelemetry, windowed: true }),
+      // NOT windowed - concealerVad only ever runs on complete, independent
+      // memory candidate clips (see granspeechmask.js's _feedMemory), never
+      // on the live per-trigger-chunk stream, so there's no "next call" for
+      // leftover samples/trailing history to carry into.
       makeVad(cfg.vadType === 'silero' ? 'silero' : 'ten', { logitThreshold: cfg.concealerMemoryThreshold, sr: cfg.sr, name: 'concealer', debug: debugTelemetry }),
       // logitThreshold: null - predict() then returns the raw speech ratio
       // instead of a bool (see vad-ten.js's own contract comment).
       // "Envelope purity" is applied live from streamConfig in
       // stream.js's processChunk instead of being baked in here, so the
       // live slider stays in sync with no separate setter needed to also
-      // push the value into this instance.
-      makeVad(cfg.noiseVadType === 'silero' ? 'silero' : 'ten', { logitThreshold: null, sr: cfg.sr, name: 'noise', debug: debugTelemetry }),
+      // push the value into this instance. windowed: true - same reasoning
+      // as sourceVad above, this is also called per real-time trigger chunk.
+      makeVad(cfg.noiseVadType === 'silero' ? 'silero' : 'ten', { logitThreshold: null, sr: cfg.sr, name: 'noise', debug: debugTelemetry, windowed: true }),
     ]);
   } else {
-    sourceVad = new TenVAD({ logitThreshold: cfg.concealingThreshold, sr: cfg.sr, name: 'source', debug: debugTelemetry });
+    sourceVad = new TenVAD({ logitThreshold: cfg.concealingThreshold, sr: cfg.sr, name: 'source', debug: debugTelemetry, windowed: true });
     concealerVad = new TenVAD({ logitThreshold: cfg.concealerMemoryThreshold, sr: cfg.sr, name: 'concealer', debug: debugTelemetry });
-    noiseVad = new TenVAD({ logitThreshold: null, sr: cfg.sr, name: 'noise', debug: debugTelemetry });
+    noiseVad = new TenVAD({ logitThreshold: null, sr: cfg.sr, name: 'noise', debug: debugTelemetry, windowed: true });
   }
   remoteDenoiser = cfg.denoiserEnabled ? new RemoteDenoiser() : null;
 
