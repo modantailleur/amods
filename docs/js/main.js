@@ -884,20 +884,26 @@ async function ensureEngine() {
       // "Bed strategy" dropdown (debug.html only - see granspeechmask.js's
       // _rankWeightedPicks/_primaryBedPicks) - null-safe like
       // concealerRankDecay above. Defaults to 'bed' (with concealerBedSpread
-      // 0.15 and concealerBedRatio 0.15 below) - settled on after tuning
-      // this extensively via debug.html as the real production default, not
-      // just a debug-only experiment.
+      // 0.15 and concealerBedRatio 0.15, i.e. close to but not exactly its
+      // own slider's -13dB rounded default - see bedRatioDbToRatio below) -
+      // settled on after tuning this extensively via debug.html as the
+      // real production default, not just a debug-only experiment.
       concealerBedStrategy: els.concealerBedStrategySelect ? els.concealerBedStrategySelect.value : 'bed',
       // "Bed spread" (debug.html only, 'bed' bed strategy only - see
       // granspeechmask.js's _primaryBedPicks) - null-safe like
       // concealerRankDecay above. Defaults to 0.15 - decorrelated from
       // concealerRankDecay above.
       concealerBedSpread: els.concealerBedSpread ? parseFloat(els.concealerBedSpread.value) : 0.15,
-      // "Concealer/Bed ratio" (debug.html only, 'bed' bed strategy only -
-      // see granspeechmask.js's _primaryBedWeights) - null-safe like
-      // concealerRankDecay above. Defaults to 0.15 - see concealerBedStrategy
-      // just above.
-      concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.15,
+      // "Concealer/Bed ratio (dB)" (debug.html only, 'bed' bed strategy
+      // only - see granspeechmask.js's _primaryBedWeights) - null-safe like
+      // concealerRankDecay above. The slider itself is in dB, rounded to
+      // whole numbers (see bedRatioDbToRatio's own comment for why);
+      // worker-engine.js/granspeechmask.js still take the underlying plain
+      // 0-1 ratio unchanged, so it's converted here. Defaults to -13dB
+      // (ratio ~0.1389) - a deliberate rounding of the previous plain-
+      // ratio default (0.15, i.e. -12.6dB) for a cleaner slider default,
+      // not a re-tune - see concealerBedStrategy just above.
+      concealerBedRatio: els.concealerBedRatio ? bedRatioDbToRatio(parseFloat(els.concealerBedRatio.value)) : 0.15,
       // "Echo decay"/"Random delay"/"Echo delay (s)"/"Echo delay range (s)"
       // (debug.html only - see concealer-echo.js) - null-safe like
       // concealerRankDecay above. Defaults to 0.15 decay, Random delay
@@ -1967,15 +1973,38 @@ if (DEBUG_MODE && els.concealerBedSpread) {
   });
 }
 
-// "Concealer/Bed ratio" slider - debug.html only, 'bed' bed strategy only
-// (see granspeechmask.js's _primaryBedWeights). 0 (default) is exactly "no
-// bed" regardless of Bed spread, 1 is "only bed" (the primary pick stays
-// selected/on hold, just silent).
+// granspeechmask.js's own bedRatioDb default (the TOTAL dB range
+// _primaryBedWeights' crossfade spans, split evenly below/above the
+// ratio=0.5 equal-power midpoint - see its own comment) - mirrored here,
+// NOT read live from there, since it isn't exposed as a live-settable
+// field at all (unlike concealer_bed_ratio itself below), so if that
+// internal default is ever changed, this needs updating by hand to match.
+const BED_RATIO_DB_RANGE = 36;
+// Inverts granspeechmask.js's own db = (ratio - 0.5) * BED_RATIO_DB_RANGE -
+// see "Concealer/Bed ratio (dB)"'s own listener just below for why this
+// exists: the slider shows/accepts dB directly (the quantity that's
+// actually perceptually meaningful - see its own comment for why 0.15
+// alone doesn't read as "the bed is 12.6dB down"), but setConcealerBedRatio/
+// concealerBedRatio above still expect the plain 0-1 ratio unchanged.
+function bedRatioDbToRatio(db) {
+  return Math.min(Math.max(db / BED_RATIO_DB_RANGE + 0.5, 0), 1);
+}
+
+// "Concealer/Bed ratio (dB)" slider - debug.html only, 'bed' bed strategy
+// only (see granspeechmask.js's _primaryBedWeights). -18dB (ratio 0) is
+// exactly "no bed" regardless of Bed spread, +18dB (ratio 1) is "only bed"
+// (the primary pick stays selected/on hold, just silent) - 0dB is the
+// equal-power midpoint. Shown/entered directly in dB (converted to the
+// underlying 0-1 ratio via bedRatioDbToRatio above) since that's the
+// quantity _primaryBedWeights' crossfade is actually shaped on - the raw
+// ratio alone reads as a plain linear mix (e.g. "15%"), which isn't what
+// it means (ratio 0.15 is actually "bed 12.6dB down", not "15% bed").
 if (DEBUG_MODE && els.concealerBedRatio) {
   els.concealerBedRatio.addEventListener('input', () => {
-    els.concealerBedRatioValue.textContent = els.concealerBedRatio.value;
+    const db = parseFloat(els.concealerBedRatio.value);
+    els.concealerBedRatioValue.textContent = `${db >= 0 ? '+' : ''}${els.concealerBedRatio.value} dB`;
     if (worker && running) {
-      worker.postMessage({ type: 'setConcealerBedRatio', value: parseFloat(els.concealerBedRatio.value) });
+      worker.postMessage({ type: 'setConcealerBedRatio', value: bedRatioDbToRatio(db) });
     }
   });
 }
