@@ -103,7 +103,7 @@ export class ConcealerStream {
     // 'setConcealerEchoMinDelay'/'setConcealerEchoMaxDelay' in
     // worker-engine.js.
     this.concealerEcho = new ConcealerEcho(streamConfig.sr, {
-      decay: streamConfig.concealer_echo_decay ?? 0.3,
+      decay: streamConfig.concealer_echo_decay ?? 0.15,
       minDelaySeconds: streamConfig.concealer_echo_min_delay_seconds ?? 0.3,
       maxDelaySeconds: streamConfig.concealer_echo_max_delay_seconds ?? 0.3,
     });

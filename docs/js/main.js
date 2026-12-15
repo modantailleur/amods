@@ -850,10 +850,10 @@ async function ensureEngine() {
       concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.15,
       // "Echo decay"/"Echo delay range" (debug.html only - see
       // concealer-echo.js) - null-safe like concealerRankDecay above.
-      // Defaults to 0.3 decay, min===max delay of 0.3s - settled on after
+      // Defaults to 0.15 decay, min===max delay of 0.3s - settled on after
       // tuning this via debug.html, same as the bed strategy defaults
       // above, before the min/max split existed.
-      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
+      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.15,
       concealerEchoMinDelaySeconds: els.concealerEchoDelayMin ? parseFloat(els.concealerEchoDelayMin.value) : 0.3,
       concealerEchoMaxDelaySeconds: els.concealerEchoDelayMax ? parseFloat(els.concealerEchoDelayMax.value) : 0.3,
       // "Spectral blur"/"Blur kernel"/"Phase randomization" sliders

@@ -246,13 +246,13 @@ async function init(cfg) {
     // "Echo decay"/"Echo delay range" (debug.html only - see
     // concealer-echo.js and stream.js's own ConcealerEcho field) - applied
     // ONLY to the concealer track, never the noise bed or original mic
-    // signal. Defaults to 0.3 decay, min===max delay of 0.3s (so every
+    // signal. Defaults to 0.15 decay, min===max delay of 0.3s (so every
     // repeat is spaced identically by default - settled on after tuning
     // this via debug.html, same as the bed strategy defaults above, before
     // the min/max split existed). Live-tunable via
     // 'setConcealerEchoDecay'/'setConcealerEchoMinDelay'/
     // 'setConcealerEchoMaxDelay' below.
-    concealer_echo_decay: cfg.concealerEchoDecay ?? 0.3,
+    concealer_echo_decay: cfg.concealerEchoDecay ?? 0.15,
     concealer_echo_min_delay_seconds: cfg.concealerEchoMinDelaySeconds ?? 0.3,
     concealer_echo_max_delay_seconds: cfg.concealerEchoMaxDelaySeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
