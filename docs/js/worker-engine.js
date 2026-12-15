@@ -228,14 +228,18 @@ async function init(cfg) {
     monitor_gain: cfg.monitorGain ?? 0.0,
     record_mic_gain: 1.0,
     conc_multiplier: cfg.concMultiplier ?? 1.0,
-    // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js
-    // and stream.js's own ConcealerEcho field) - applied ONLY to the
-    // concealer track, never the noise bed or original mic signal.
-    // Defaults to 0.3 decay - settled on after tuning this via debug.html,
-    // same as the bed strategy defaults above. Live-tunable via
-    // 'setConcealerEchoDecay'/'setConcealerEchoDelay' below.
+    // "Echo decay"/"Echo delay range" (debug.html only - see
+    // concealer-echo.js and stream.js's own ConcealerEcho field) - applied
+    // ONLY to the concealer track, never the noise bed or original mic
+    // signal. Defaults to 0.3 decay, min===max delay of 0.3s (so every
+    // repeat is spaced identically by default - settled on after tuning
+    // this via debug.html, same as the bed strategy defaults above, before
+    // the min/max split existed). Live-tunable via
+    // 'setConcealerEchoDecay'/'setConcealerEchoMinDelay'/
+    // 'setConcealerEchoMaxDelay' below.
     concealer_echo_decay: cfg.concealerEchoDecay ?? 0.3,
-    concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
+    concealer_echo_min_delay_seconds: cfg.concealerEchoMinDelaySeconds ?? 0.3,
+    concealer_echo_max_delay_seconds: cfg.concealerEchoMaxDelaySeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
     // next to the "Concealer"/"Noise" sur-titles (see stream.js's own
     // comment on concealerEnabled/noiseEnabled) - a real disable
@@ -657,15 +661,20 @@ self.onmessage = (event) => {
       break;
     case 'setConcealerEchoDecay':
       // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-
-      // echo.js) - read fresh on every ConcealerEcho.process() call inside
+      // echo.js) - read fresh on every ConcealerEcho.schedule() call inside
       // stream.js's processChunk, so this takes effect on the very next
-      // chunk.
+      // pick.
       if (stream) stream.concealerEcho.decay = msg.value;
       break;
-    case 'setConcealerEchoDelay':
-      // "Echo delay" slider (debug.html only, seconds - see concealer-
-      // echo.js) - same live-read treatment as setConcealerEchoDecay above.
-      if (stream) stream.concealerEcho.delaySeconds = msg.value;
+    case 'setConcealerEchoMinDelay':
+      // "Echo delay range" slider's min grip (debug.html only, seconds -
+      // see concealer-echo.js) - same live-read treatment as
+      // setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.minDelaySeconds = msg.value;
+      break;
+    case 'setConcealerEchoMaxDelay':
+      // "Echo delay range" slider's max grip - same live-read treatment.
+      if (stream) stream.concealerEcho.maxDelaySeconds = msg.value;
       break;
     case 'setConcealingNoise':
       // Dead code - the per-clip blur/noiseShape feature this drove

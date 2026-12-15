@@ -98,7 +98,9 @@ const els = {
   concealerBedRatioValue: document.getElementById('concealer-bed-ratio-value'),
   concealerEchoDecay: document.getElementById('concealer-echo-decay'),
   concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
-  concealerEchoDelay: document.getElementById('concealer-echo-delay'),
+  concealerEchoDelayMin: document.getElementById('concealer-echo-delay-min'),
+  concealerEchoDelayMax: document.getElementById('concealer-echo-delay-max'),
+  concealerEchoDelayFill: document.getElementById('concealer-echo-delay-fill'),
   concealerEchoDelayValue: document.getElementById('concealer-echo-delay-value'),
   concealerSeriesStartToggle: document.getElementById('concealer-series-start-toggle'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
@@ -841,12 +843,14 @@ async function ensureEngine() {
       // concealerRankDecay above. Defaults to 0.3 - see concealerBedStrategy
       // just above.
       concealerBedRatio: els.concealerBedRatio ? parseFloat(els.concealerBedRatio.value) : 0.3,
-      // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js)
-      // - null-safe like concealerRankDecay above. Defaults to 0.3 decay -
-      // settled on after tuning this via debug.html, same as the bed
-      // strategy defaults above.
+      // "Echo decay"/"Echo delay range" (debug.html only - see
+      // concealer-echo.js) - null-safe like concealerRankDecay above.
+      // Defaults to 0.3 decay, min===max delay of 0.3s - settled on after
+      // tuning this via debug.html, same as the bed strategy defaults
+      // above, before the min/max split existed.
       concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
-      concealerEchoDelaySeconds: els.concealerEchoDelay ? parseFloat(els.concealerEchoDelay.value) : 0.3,
+      concealerEchoMinDelaySeconds: els.concealerEchoDelayMin ? parseFloat(els.concealerEchoDelayMin.value) : 0.3,
+      concealerEchoMaxDelaySeconds: els.concealerEchoDelayMax ? parseFloat(els.concealerEchoDelayMax.value) : 0.3,
       // "Peak-first alignment" checkbox (debug.html only - see
       // granspeechmask.js's pendingSeriesStart/getConcealer) - null-safe
       // like concealerRankDecay above. Off by default - an explicit opt-in
@@ -1845,7 +1849,7 @@ if (DEBUG_MODE && els.concealerBedRatio) {
   });
 }
 
-// "Echo decay"/"Echo delay" sliders - debug.html only (see concealer-
+// "Echo decay"/"Echo delay range" - debug.html only (see concealer-
 // echo.js). Decay 0 (default) is exactly no echo at all, regardless of
 // delay. Applied only to the concealer track, in stream.js's processChunk.
 if (DEBUG_MODE && els.concealerEchoDecay) {
@@ -1854,10 +1858,43 @@ if (DEBUG_MODE && els.concealerEchoDecay) {
     if (worker && running) worker.postMessage({ type: 'setConcealerEchoDecay', value: parseFloat(els.concealerEchoDecay.value) });
   });
 }
-if (DEBUG_MODE && els.concealerEchoDelay) {
-  els.concealerEchoDelay.addEventListener('input', () => {
-    els.concealerEchoDelayValue.textContent = els.concealerEchoDelay.value;
-    if (worker && running) worker.postMessage({ type: 'setConcealerEchoDelay', value: parseFloat(els.concealerEchoDelay.value) });
+
+// Dual-grip "Echo delay range" slider (debug.html only - see .dual-range in
+// style.css and concealer-echo.js) - two overlapping native range inputs,
+// each independently draggable by its own thumb; this just keeps them from
+// crossing (clamping the one just moved against the other's current value,
+// rather than letting them swap identity), repaints the fill bar between
+// them, and pushes each grip's own value live. min===max (the default)
+// means every echo repeat is spaced identically - see concealer-echo.js's
+// own header.
+function updateEchoDelayRangeUI() {
+  if (!els.concealerEchoDelayMin || !els.concealerEchoDelayMax) return;
+  const lo = parseFloat(els.concealerEchoDelayMin.min);
+  const hi = parseFloat(els.concealerEchoDelayMin.max);
+  const min = parseFloat(els.concealerEchoDelayMin.value);
+  const max = parseFloat(els.concealerEchoDelayMax.value);
+  const pct = (v) => ((v - lo) / (hi - lo)) * 100;
+  if (els.concealerEchoDelayFill) {
+    els.concealerEchoDelayFill.style.left = `${pct(min)}%`;
+    els.concealerEchoDelayFill.style.width = `${Math.max(0, pct(max) - pct(min))}%`;
+  }
+  if (els.concealerEchoDelayValue) els.concealerEchoDelayValue.textContent = `${min.toFixed(2)}–${max.toFixed(2)}`;
+}
+if (DEBUG_MODE && els.concealerEchoDelayMin && els.concealerEchoDelayMax) {
+  updateEchoDelayRangeUI(); // initial paint - the fill bar has no static CSS default, only this sets its actual position/width
+  els.concealerEchoDelayMin.addEventListener('input', () => {
+    if (parseFloat(els.concealerEchoDelayMin.value) > parseFloat(els.concealerEchoDelayMax.value)) {
+      els.concealerEchoDelayMin.value = els.concealerEchoDelayMax.value;
+    }
+    updateEchoDelayRangeUI();
+    if (worker && running) worker.postMessage({ type: 'setConcealerEchoMinDelay', value: parseFloat(els.concealerEchoDelayMin.value) });
+  });
+  els.concealerEchoDelayMax.addEventListener('input', () => {
+    if (parseFloat(els.concealerEchoDelayMax.value) < parseFloat(els.concealerEchoDelayMin.value)) {
+      els.concealerEchoDelayMax.value = els.concealerEchoDelayMin.value;
+    }
+    updateEchoDelayRangeUI();
+    if (worker && running) worker.postMessage({ type: 'setConcealerEchoMaxDelay', value: parseFloat(els.concealerEchoDelayMax.value) });
   });
 }
 

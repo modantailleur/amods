@@ -78,7 +78,7 @@ const MATCH_SOURCE_MAX_RATIO = 3;
 
 export class ConcealerStream {
   /**
-   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealer_echo_decay, concealer_echo_delay_seconds, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
+   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealer_echo_decay, concealer_echo_min_delay_seconds, concealer_echo_max_delay_seconds, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
    * @param {SileroVAD} sourceVad - the real-time "is speech happening now" VAD (distinct from concealer.vad).
    * @param {GranSpeechMask} concealer
    * @param {SileroVAD|TenVAD} noiseVad - dedicated VAD (own model instance, see worker-engine.js's init()) used only to gate SpeechShapedNoise's calibration input behind "Envelope purity" below; constructed with logitThreshold: null so predict() returns the raw speech ratio, not a bool.
@@ -95,14 +95,17 @@ export class ConcealerStream {
 
     this.pendingConcMaxSize = concealer.pendingConcMaxSize;
     this.pendingConc = new Float32Array(this.pendingConcMaxSize);
-    // "Echo decay"/"Echo delay" (debug.html only - see concealer-echo.js) -
-    // applied to concBlock in processChunk below, so only the concealer
-    // track gets echoed, never the noise bed or original mic signal. Both
+    // "Echo decay"/"Echo delay range" (debug.html only - see
+    // concealer-echo.js) - scheduled directly into pendingConc alongside
+    // each pick's own dry insertion below, so only the concealer track
+    // gets echoed, never the noise bed or original mic signal. All three
     // live-tunable via plain property writes, see 'setConcealerEchoDecay'/
-    // 'setConcealerEchoDelay' in worker-engine.js.
+    // 'setConcealerEchoMinDelay'/'setConcealerEchoMaxDelay' in
+    // worker-engine.js.
     this.concealerEcho = new ConcealerEcho(streamConfig.sr, {
       decay: streamConfig.concealer_echo_decay ?? 0.3,
-      delaySeconds: streamConfig.concealer_echo_delay_seconds ?? 0.3,
+      minDelaySeconds: streamConfig.concealer_echo_min_delay_seconds ?? 0.3,
+      maxDelaySeconds: streamConfig.concealer_echo_max_delay_seconds ?? 0.3,
     });
     this._playMixGain = 1.0;
     this._recMixGain = 1.0;
@@ -256,8 +259,11 @@ export class ConcealerStream {
   setConcealerEnabled(enabled) {
     this.concealerEnabled = enabled;
     if (!enabled) {
+      // No separate concealerEcho.reset() needed anymore - scheduled echo
+      // repeats live directly in pendingConc (see concealer-echo.js's own
+      // header), so zeroing it here already silences any not-yet-played
+      // ones too.
       this.pendingConc.fill(0);
-      this.concealerEcho.reset();
       this.concealer.releaseMemory();
       // Re-enabling later starts a fresh ramp (see CONCEALER_RAMP_SECONDS'
       // own comment) - AEC3's convergence state may well have drifted
@@ -445,6 +451,11 @@ export class ConcealerStream {
           for (let i = 0; i < concealerAudio.length && i < this.pendingConc.length; i++) {
             this.pendingConc[i] += concealerAudio[i] * mult;
           }
+          // Schedules this SAME pick's own decaying echo repeats directly
+          // into pendingConc, at randomly-spaced future offsets - see
+          // concealer-echo.js's own header for why this replaces a
+          // continuous per-chunk comb filter.
+          this.concealerEcho.schedule(this.pendingConc, concealerAudio, mult);
         }
       } else {
         this.concealer.refresh(cancelledX);
@@ -453,17 +464,13 @@ export class ConcealerStream {
       this.lastVoiceActivity = false;
     }
 
+    // Echo repeats (see concealerEcho.schedule above) are already baked
+    // into pendingConc itself by the time this drains - no separate
+    // per-chunk echo pass needed here anymore.
     const concBlock = this.pendingConc.slice(0, frames);
     // Shift the ring buffer left by `frames`, zero-filling the tail.
     this.pendingConc.copyWithin(0, frames);
     this.pendingConc.fill(0, this.pendingConc.length - frames);
-    // In-place - echoes concBlock BEFORE it's mixed into playSum/recSum
-    // below (and before it's returned as concealerBlock, so debug.html's
-    // "Concealer" spectrogram shows what's actually audible too). concBlock
-    // is already guaranteed all-zero while concealerEnabled is false (see
-    // its own comment at the mix below), so running this unconditionally
-    // on silence is harmless - no extra gate needed here.
-    this.concealerEcho.process(concBlock);
 
     const playMic = new Float32Array(frames);
     const recMic = new Float32Array(frames);
