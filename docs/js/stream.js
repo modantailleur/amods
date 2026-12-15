@@ -78,7 +78,7 @@ const MATCH_SOURCE_MAX_RATIO = 3;
 
 export class ConcealerStream {
   /**
-   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealer_echo_decay, concealer_echo_random_delay, concealer_echo_delay_seconds, concealer_echo_min_delay_seconds, concealer_echo_max_delay_seconds, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
+   * @param {object} streamConfig - { sr, channels_out, monitor_gain, record_mic_gain, conc_multiplier, concealer_echo_decay, concealer_echo_random_delay, concealer_echo_delay_seconds, concealer_echo_min_delay_seconds, concealer_echo_max_delay_seconds, concealer_echo_vad_gated, concealer_echo_vad_fade_seconds, concealing_noise_level, concealing_noise_sensitivity, noise_level_sensitivity_seconds, noise_level_purity, match_source, noise_type, noise_shaped_purity }
    * @param {SileroVAD} sourceVad - the real-time "is speech happening now" VAD (distinct from concealer.vad).
    * @param {GranSpeechMask} concealer
    * @param {SileroVAD|TenVAD} noiseVad - dedicated VAD (own model instance, see worker-engine.js's init()) used only to gate SpeechShapedNoise's calibration input behind "Envelope purity" below; constructed with logitThreshold: null so predict() returns the raw speech ratio, not a bool.
@@ -111,6 +111,8 @@ export class ConcealerStream {
       delaySeconds: streamConfig.concealer_echo_delay_seconds ?? 0.3,
       minDelaySeconds: streamConfig.concealer_echo_min_delay_seconds ?? 0.3,
       maxDelaySeconds: streamConfig.concealer_echo_max_delay_seconds ?? 0.3,
+      vadGated: streamConfig.concealer_echo_vad_gated ?? true,
+      vadFadeSeconds: streamConfig.concealer_echo_vad_fade_seconds ?? 0.3,
     });
     this._playMixGain = 1.0;
     this._recMixGain = 1.0;
@@ -486,8 +488,10 @@ export class ConcealerStream {
     // running this on silence is harmless - no extra gate needed here.
     // While randomDelay is true, schedule() above already baked this
     // pick's echo repeats directly into pendingConc, so this is skipped
-    // entirely.
-    if (!this.concealerEcho.randomDelay) this.concealerEcho.process(concBlock);
+    // entirely. this.lastVoiceActivity (set above, forced false while
+    // concealerEnabled is false) is only consulted by process() itself
+    // while vadGated is on - see concealer-echo.js's own comment.
+    if (!this.concealerEcho.randomDelay) this.concealerEcho.process(concBlock, this.lastVoiceActivity);
 
     const playMic = new Float32Array(frames);
     const recMic = new Float32Array(frames);

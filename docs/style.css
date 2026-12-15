@@ -388,7 +388,8 @@ h1 {
 .bed-strategy-dependent.is-hidden,
 .wiener-strategy-dependent.is-hidden,
 .echo-fixed-delay-dependent.is-hidden,
-.echo-random-delay-dependent.is-hidden {
+.echo-random-delay-dependent.is-hidden,
+.echo-vad-gated-dependent.is-hidden {
   display: none;
 }
 

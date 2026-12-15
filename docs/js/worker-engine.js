@@ -280,14 +280,22 @@ async function init(cfg) {
     // 0.3s), true is the pricier per-pick randomized-interval scheduler
     // (concealer_echo_min/max_delay_seconds, both default 0.3s so toggling
     // randomDelay on alone doesn't change the sound until the grips are
-    // actually spread apart). Live-tunable via 'setConcealerEchoDecay'/
-    // 'setConcealerEchoRandomDelay'/'setConcealerEchoDelay'/
-    // 'setConcealerEchoMinDelay'/'setConcealerEchoMaxDelay' below.
+    // actually spread apart). concealer_echo_vad_gated (default true -
+    // "Only echo while voice detected" checkbox) and
+    // concealer_echo_vad_fade_seconds (default 0.3s - "Echo fade duration (s)"
+    // slider, shown only while that checkbox is on) only affect the
+    // fixed-interval path - see concealer-echo.js's own header. Live-
+    // tunable via 'setConcealerEchoDecay'/'setConcealerEchoRandomDelay'/
+    // 'setConcealerEchoDelay'/'setConcealerEchoMinDelay'/
+    // 'setConcealerEchoMaxDelay'/'setConcealerEchoVadGated'/
+    // 'setConcealerEchoVadFadeSeconds' below.
     concealer_echo_decay: cfg.concealerEchoDecay ?? 0.15,
     concealer_echo_random_delay: cfg.concealerEchoRandomDelay ?? false,
     concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
     concealer_echo_min_delay_seconds: cfg.concealerEchoMinDelaySeconds ?? 0.3,
     concealer_echo_max_delay_seconds: cfg.concealerEchoMaxDelaySeconds ?? 0.3,
+    concealer_echo_vad_gated: cfg.concealerEchoVadGated ?? true,
+    concealer_echo_vad_fade_seconds: cfg.concealerEchoVadFadeSeconds ?? 0.3,
     // Master on/off for each section's whole feature, from the toggle
     // next to the "Concealer"/"Noise" sur-titles (see stream.js's own
     // comment on concealerEnabled/noiseEnabled) - a real disable
@@ -755,6 +763,19 @@ self.onmessage = (event) => {
       // "Echo delay range (s)" slider's max grip - same live-read
       // treatment.
       if (stream) stream.concealerEcho.maxDelaySeconds = msg.value;
+      break;
+    case 'setConcealerEchoVadGated':
+      // "Only echo while voice detected" checkbox (debug.html only,
+      // randomDelay false only - see concealer-echo.js's process()) - same
+      // live-read treatment as setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.vadGated = msg.value;
+      break;
+    case 'setConcealerEchoVadFadeSeconds':
+      // "Echo fade duration (s)" slider (debug.html only, shown only while
+      // "Only echo while voice detected" is checked - see concealer-
+      // echo.js's process()) - same live-read treatment as
+      // setConcealerEchoDecay above.
+      if (stream) stream.concealerEcho.vadFadeSeconds = msg.value;
       break;
     case 'setConcealingNoise':
       // Dead code - the per-clip blur/noiseShape feature this drove

@@ -12,6 +12,7 @@ import { applyFade } from './audio-utils.js';
 import { DENOISER_MODEL_PATHS } from './denoiser-models.js';
 import { installDebugLogRelay } from './debug-log.js';
 import { SpectrogramView, drawSpectrogramAxis } from './spectrogram.js';
+import { VadTraceView } from './vad-trace.js';
 import { RECORDED_NOISE_COLORS } from './recorded-noise-colors.js';
 
 // Set by debug.html (never by index.html) before this module loads. Gates
@@ -98,6 +99,9 @@ const els = {
   concealerBedRatioValue: document.getElementById('concealer-bed-ratio-value'),
   concealerEchoDecay: document.getElementById('concealer-echo-decay'),
   concealerEchoDecayValue: document.getElementById('concealer-echo-decay-value'),
+  concealerEchoVadGatedToggle: document.getElementById('concealer-echo-vad-gated-toggle'),
+  concealerEchoVadFade: document.getElementById('concealer-echo-vad-fade'),
+  concealerEchoVadFadeValue: document.getElementById('concealer-echo-vad-fade-value'),
   concealerEchoRandomDelayToggle: document.getElementById('concealer-echo-random-delay-toggle'),
   concealerEchoDelayFixed: document.getElementById('concealer-echo-delay-fixed'),
   concealerEchoDelayFixedValue: document.getElementById('concealer-echo-delay-fixed-value'),
@@ -154,6 +158,8 @@ const els = {
   specMicAxisCanvas: document.getElementById('spec-mic-axis'),
   specMicAecCanvas: document.getElementById('spec-mic-aec'),
   specMicAecAxisCanvas: document.getElementById('spec-mic-aec-axis'),
+  vadTraceCanvas: document.getElementById('vad-trace'),
+  vadTraceAxisCanvas: document.getElementById('vad-trace-axis'),
   specConcealerCanvas: document.getElementById('spec-concealer'),
   specConcealerAxisCanvas: document.getElementById('spec-concealer-axis'),
   specNoiseCanvas: document.getElementById('spec-noise'),
@@ -192,6 +198,11 @@ const specViews = DEBUG_MODE && els.specMicCanvas
     }
   : null;
 
+// "Voice activity" trace (see vad-trace.js) - shares specViews' DEBUG_MODE
+// gate and timebase, but driven off the separate 'rtVad' message below
+// (not specFrame), same as the vizRtVad dot it sits alongside.
+const vadTraceView = DEBUG_MODE && els.vadTraceCanvas ? new VadTraceView(els.vadTraceCanvas) : null;
+
 // Rows in their actual top-to-bottom DOM order - feeds
 // updateSpectrogramAxisVisibility below, which keeps the tick ruler shown
 // on only whichever of these is currently the bottom-most VISIBLE row
@@ -201,6 +212,7 @@ const specAxisRows = specViews
   ? [
       { row: els.specMicCanvas.closest('.spectrogram-row'), axis: els.specMicAxisCanvas },
       { row: els.specMicAecCanvas ? els.specMicAecCanvas.closest('.spectrogram-row') : null, axis: els.specMicAecAxisCanvas },
+      { row: vadTraceView ? els.vadTraceCanvas.closest('.spectrogram-row') : null, axis: els.vadTraceAxisCanvas },
       { row: els.specConcealerCanvas.closest('.spectrogram-row'), axis: els.specConcealerAxisCanvas },
       { row: els.specNoiseCanvas.closest('.spectrogram-row'), axis: els.specNoiseAxisCanvas },
     ]
@@ -667,6 +679,7 @@ async function ensureEngine() {
     specViews.concealer.clear();
     specViews.noise.clear();
   }
+  if (vadTraceView) vadTraceView.clear();
 
   audioContext = new AudioContext();
   const sr = audioContext.sampleRate;
@@ -699,6 +712,15 @@ async function ensureEngine() {
     if (els.specMicAecAxisCanvas) drawSpectrogramAxis(els.specMicAecAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
     if (els.specConcealerAxisCanvas) drawSpectrogramAxis(els.specConcealerAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
     if (els.specNoiseAxisCanvas) drawSpectrogramAxis(els.specNoiseAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
+  }
+  // Same timebase as specViews above, so this trace's blocks line up
+  // directly under "Source"/"Source (echo-canceled)" - independent of
+  // specViews itself (see vadTraceView's own comment on why it's driven
+  // off 'rtVad' rather than 'specFrame').
+  if (vadTraceView) {
+    const columnsPerSecond = sr / currentChunkSize;
+    vadTraceView.setTimeScale(columnsPerSecond, SPECTROGRAM_TARGET_SECONDS);
+    if (els.vadTraceAxisCanvas) drawSpectrogramAxis(els.vadTraceAxisCanvas, SPECTROGRAM_TARGET_SECONDS, SPECTROGRAM_TICK_INTERVAL_SECONDS, SPECTROGRAM_MINOR_TICK_INTERVAL_SECONDS);
   }
 
   // Fixed for the session, same as the rest of "Speaker mode" (see
@@ -763,6 +785,7 @@ async function ensureEngine() {
       // updateStatus/updateConcealerViz are) since drainQueue itself simply
       // doesn't run while paused, so this naturally freezes on its own.
       if (els.vizRtVad) els.vizRtVad.classList.toggle('viz-block-active', Boolean(msg.voiceActive));
+      if (vadTraceView) vadTraceView.pushValue(Boolean(msg.voiceActive));
     } else if (msg.type === 'specFrame' && specViews) {
       // Same "every chunk, not gated on paused" reasoning as rtVad above -
       // drainQueue stops producing these on its own once paused.
@@ -865,6 +888,8 @@ async function ensureEngine() {
       // echo.js's own header), fixed delay 0.3s - settled on after tuning
       // this via debug.html, same as the bed strategy defaults above.
       concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.15,
+      concealerEchoVadGated: els.concealerEchoVadGatedToggle ? els.concealerEchoVadGatedToggle.checked : true,
+      concealerEchoVadFadeSeconds: els.concealerEchoVadFade ? parseFloat(els.concealerEchoVadFade.value) : 0.3,
       concealerEchoRandomDelay: Boolean(els.concealerEchoRandomDelayToggle && els.concealerEchoRandomDelayToggle.checked),
       concealerEchoDelaySeconds: els.concealerEchoDelayFixed ? parseFloat(els.concealerEchoDelayFixed.value) : 0.3,
       concealerEchoMinDelaySeconds: els.concealerEchoDelayMin ? parseFloat(els.concealerEchoDelayMin.value) : 0.3,
@@ -1948,6 +1973,47 @@ if (DEBUG_MODE && els.concealerEchoDecay) {
   });
 }
 
+// "Only echo while voice detected" checkbox - debug.html only, checked by
+// default (see concealer-echo.js's process()/vadGated for the fade-out this
+// drives). Random delay dependent only through the shared
+// echo-fixed-delay-dependent row-hiding above, not through this listener.
+// Also shows/hides "Echo fade duration (s)" below (echo-vad-gated-dependent) -
+// that slider only matters while BOTH this is checked AND Random delay is
+// unchecked (vadGated has no effect on the randomDelay path at all - see
+// concealer-echo.js's own header), hence checking isRandom here too rather
+// than leaving that half to updateEchoDelayModeVisibility's own
+// echo-fixed-delay-dependent handling below, which would otherwise fight
+// over the same is-hidden class on this row if both classes were applied.
+function updateEchoVadGatedDependentVisibility() {
+  const gated = Boolean(els.concealerEchoVadGatedToggle && els.concealerEchoVadGatedToggle.checked);
+  const isRandom = Boolean(els.concealerEchoRandomDelayToggle && els.concealerEchoRandomDelayToggle.checked);
+  document.querySelectorAll('.echo-vad-gated-dependent').forEach((row) => {
+    row.classList.toggle('is-hidden', !gated || isRandom);
+  });
+}
+if (DEBUG_MODE && els.concealerEchoVadGatedToggle) {
+  updateEchoVadGatedDependentVisibility();
+  els.concealerEchoVadGatedToggle.addEventListener('change', () => {
+    updateEchoVadGatedDependentVisibility();
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerEchoVadGated', value: els.concealerEchoVadGatedToggle.checked });
+    }
+  });
+}
+
+// "Echo fade duration (s)" slider - debug.html only, shown only while "Only
+// echo while voice detected" is checked (see concealer-echo.js's
+// process()/vadFadeSeconds) - same live-read treatment as
+// concealerEchoDecay above.
+if (DEBUG_MODE && els.concealerEchoVadFade) {
+  els.concealerEchoVadFade.addEventListener('input', () => {
+    els.concealerEchoVadFadeValue.textContent = els.concealerEchoVadFade.value;
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerEchoVadFadeSeconds', value: parseFloat(els.concealerEchoVadFade.value) });
+    }
+  });
+}
+
 // "Random delay" checkbox - debug.html only (see concealer-echo.js's own
 // header for the two mechanisms this switches between). Unchecked
 // (default) shows "Echo delay (s)" (single grip, the cheap fixed-interval
@@ -1967,6 +2033,9 @@ if (DEBUG_MODE && els.concealerEchoRandomDelayToggle) {
   updateEchoDelayModeVisibility();
   els.concealerEchoRandomDelayToggle.addEventListener('change', () => {
     updateEchoDelayModeVisibility();
+    // "Echo fade duration (s)"'s own visibility also depends on isRandom - see
+    // updateEchoVadGatedDependentVisibility's own comment.
+    updateEchoVadGatedDependentVisibility();
     if (worker && running) {
       worker.postMessage({ type: 'setConcealerEchoRandomDelay', value: els.concealerEchoRandomDelayToggle.checked });
     }

@@ -26,6 +26,27 @@
 // Both read decay/their own delay knob(s) fresh on every call - see
 // worker-engine.js's 'setConcealerEchoDecay'/'setConcealerEchoRandomDelay'/
 // 'setConcealerEchoDelay'/'setConcealerEchoMinDelay'/'setConcealerEchoMaxDelay'.
+//
+// vadGated (default on - "Only echo while voice detected" checkbox) only
+// affects process() (see its own comment) - while on, process()'s echo
+// stops being generated the moment the concealing-likelihood VAD stops
+// being triggered, fading its existing feedback tail out over
+// vadFadeSeconds (the "Echo fade duration (s)" slider, shown only while
+// vadGated is on - see worker-engine.js's 'setConcealerEchoVadFadeSeconds')
+// instead of leaving it to ring out at whatever (possibly much slower)
+// rate `decay` alone would otherwise give it.
+
+// Default for the vadFadeSeconds constructor option above - short enough
+// to read as a clean stop rather than the comb filter's own (possibly much
+// slower - decay up to MAX_DECAY) natural ring-out, long enough to avoid
+// an audible click.
+const DEFAULT_ECHO_VAD_FADE_SECONDS = 0.3;
+// Upper bound for the "Echo fade duration (s)" slider - purely a UI ceiling
+// (unlike MAX_DELAY_SECONDS below, nothing about process()'s own buffer
+// sizing depends on this), picked just to keep the slider's range
+// sensible since a fade this long would read as barely different from
+// letting decay ring out naturally anyway.
+const MAX_VAD_FADE_SECONDS = 2;
 
 // Upper bounds for the decay knob and every delay slider (fixed, min, and
 // max alike). decay is clamped strictly below 1 so repeats always
@@ -51,19 +72,25 @@ export class ConcealerEcho {
   /**
    * @param {number} sr
    * @param {object} [opts] - { decay, randomDelay, delaySeconds,
-   *   minDelaySeconds, maxDelaySeconds }. All plain, live-tunable
-   *   properties afterward, read fresh on every process()/schedule() call.
-   *   randomDelay picks which of the two is actually used (see this file's
-   *   own header) - delaySeconds only matters while it's false,
-   *   minDelaySeconds/maxDelaySeconds only while it's true.
+   *   minDelaySeconds, maxDelaySeconds, vadGated, vadFadeSeconds }. All
+   *   plain, live-tunable properties afterward, read fresh on every
+   *   process()/schedule() call. randomDelay picks which of the two is
+   *   actually used (see this file's own header) - delaySeconds only
+   *   matters while it's false, minDelaySeconds/maxDelaySeconds only while
+   *   it's true. vadGated/vadFadeSeconds only affect process() (see its
+   *   own comment) - schedule() is already naturally gated, since it's
+   *   only ever called at pick time, which only happens while the VAD is
+   *   triggered in the first place.
    */
-  constructor(sr, { decay = 0.3, randomDelay = false, delaySeconds = 0.3, minDelaySeconds = 0.3, maxDelaySeconds = 0.3 } = {}) {
+  constructor(sr, { decay = 0.3, randomDelay = false, delaySeconds = 0.3, minDelaySeconds = 0.3, maxDelaySeconds = 0.3, vadGated = true, vadFadeSeconds = DEFAULT_ECHO_VAD_FADE_SECONDS } = {}) {
     this.sr = sr;
     this.decay = decay;
     this.randomDelay = randomDelay;
     this.delaySeconds = delaySeconds;
     this.minDelaySeconds = minDelaySeconds;
     this.maxDelaySeconds = maxDelaySeconds;
+    this.vadGated = vadGated;
+    this.vadFadeSeconds = vadFadeSeconds;
     // process()'s own ring buffer - sized for the worst case
     // (MAX_DELAY_SECONDS) so changing delaySeconds live never needs to
     // resize/reallocate this - it only ever changes WHERE process() reads
@@ -74,6 +101,13 @@ export class ConcealerEcho {
     // extra setup.
     this.buf = new Float32Array(Math.ceil(sr * MAX_DELAY_SECONDS));
     this.writePos = 0;
+    // vadGated's own fade-down counter (process() only) - counts down in
+    // samples from a full vadFadeSeconds window to 0 across
+    // however many calls it takes once gated, then stays at 0 (process()
+    // short-circuits entirely once it hits 0 - see its own comment) until
+    // the VAD is triggered again, at which point it's immediately
+    // re-armed to the full window, ready for the next time it's needed.
+    this._fadeRemaining = 0;
   }
 
   /**
@@ -91,17 +125,66 @@ export class ConcealerEcho {
    * actually contains a fresh pick - block is already guaranteed all-zero
    * while concealerEnabled is false, so running this on silence is
    * harmless.
+   *
+   * @param {boolean} active - this chunk's concealing-likelihood VAD state
+   *   (stream.js's own voiceActivity/lastVoiceActivity) - only consulted
+   *   while this.vadGated is true. While gated-and-inactive, the delay
+   *   line's existing feedback tail is faded to silence over
+   *   vadFadeSeconds, using the same raised-cosine (half-Hann) shape
+   *   as audio-utils.js's applyFadeOut (zero slope at the silent end, unlike
+   *   a linear ramp's sharp corner there) rather than either cut instantly
+   *   or left to ring out at decay's own, possibly much slower, natural
+   *   rate. Only the (already-faded) FEEDBACK keeps circulating back into
+   *   the delay line meanwhile - block's own fresh dry content never does
+   *   (still added to `out`/`block[i]` untouched either way, so a concealer
+   *   pick already draining out of pendingConc when the VAD drops keeps
+   *   playing - only ITS echo stops forming) - this is what keeps the fade
+   *   actually lasting the full vadFadeSeconds instead of running
+   *   dry after one lap: feeding only zeros back (an earlier version of
+   *   this method did exactly that) starves the delay line of anything to
+   *   read back after just delaySamples (delaySeconds, default 0.3s) of
+   *   gating, well short of a long vadFadeSeconds, which read as an
+   *   abrupt cut once the real content ran out under a gain curve that
+   *   hadn't finished ramping down yet. The instant the fade finishes, the
+   *   entire buffer is hard-zeroed in one shot (not just whatever this
+   *   call's block happened to touch) so no stale pre-fade echo content is
+   *   left sitting in the ring ready to resurface later, however long the
+   *   gate stays shut before the VAD retriggers.
    */
-  process(block) {
+  process(block, active = true) {
     const decay = Math.min(Math.max(this.decay, 0), MAX_DECAY);
     const delaySamples = Math.min(Math.max(Math.round(this.delaySeconds * this.sr), 1), this.buf.length);
     const n = this.buf.length;
+    const gated = this.vadGated && !active;
+    const vadFadeSeconds = Math.min(Math.max(this.vadFadeSeconds, 0.01), MAX_VAD_FADE_SECONDS);
+    const fadeTotalSamples = Math.max(1, Math.round(vadFadeSeconds * this.sr));
+
+    if (!gated) {
+      this._fadeRemaining = fadeTotalSamples;
+    } else if (this._fadeRemaining <= 0) {
+      return; // already fully faded out - buf is already all-zero, nothing left to ring out
+    }
+
     for (let i = 0; i < block.length; i++) {
       const readPos = (this.writePos - delaySamples + n) % n;
-      const out = block[i] + decay * this.buf[readPos];
-      this.buf[this.writePos] = out;
+      let feedback = decay * this.buf[readPos];
+      if (gated) {
+        // Raised-cosine (half-Hann) fade-out gain, same shape/formula as
+        // audio-utils.js's applyFadeOut (see this method's own JSDoc) -
+        // fraction runs 1 (just gated) down to 0 (fully faded).
+        const fraction = this._fadeRemaining / fadeTotalSamples;
+        feedback *= 0.5 * (1 - Math.cos(Math.PI * fraction));
+        this._fadeRemaining = Math.max(0, this._fadeRemaining - 1);
+      }
+      const out = block[i] + feedback;
+      // Write only the (already-faded) feedback while gated - never
+      // block[i]'s own fresh dry content - see this method's own JSDoc.
+      this.buf[this.writePos] = gated ? feedback : out;
       block[i] = out;
       this.writePos = (this.writePos + 1) % n;
+      if (gated && this._fadeRemaining === 0) {
+        this.buf.fill(0);
+      }
     }
   }
 
@@ -143,5 +226,6 @@ export class ConcealerEcho {
   reset() {
     this.buf.fill(0);
     this.writePos = 0;
+    this._fadeRemaining = 0;
   }
 }
