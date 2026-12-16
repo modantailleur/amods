@@ -82,6 +82,7 @@ const LEVEL_METER_DB_MIN = -55.0;
 const LEVEL_METER_DB_MAX = -5.0;
 
 const els = {
+  expertViewToggle: document.getElementById('expert-view-toggle'),
   startStopBtn: document.getElementById('start-stop-btn'),
   stopBtn: document.getElementById('stop-btn'),
   micSelect: document.getElementById('mic-select'),
@@ -2626,6 +2627,58 @@ els.concLevel.addEventListener('input', () => {
 // Unlike updateNoiseTypeDependentVisibility above, no space is reserved -
 // the toggle can flip back on any time, so there's no "stays the same
 // shape" case to preserve a gap for.
+// "Expert view" pill (see index.html's/debug.html's own markup comment) -
+// hides every .expert-only element (everything in Concealer controls
+// except "Concealing likelihood", plus the whole Noise/Visualization/Debug
+// section-groups) via a DEDICATED modifier class (.simple-hidden, not the
+// shared .is-hidden every other *DependentVisibility function here uses) -
+// several .expert-only rows (e.g. the bed-strategy-dependent ones) are
+// ALSO independently toggled by one of those other functions, and two
+// functions fighting over one shared class on the same element is exactly
+// the bug a once-shared .echo-vad-gated-dependent.is-hidden row hit (see
+// this project's own git history) - a class only this function ever
+// touches can't collide with those no matter how it's combined. Hiding is
+// purely cosmetic - every hidden control's underlying value keeps applying
+// exactly as before, there's just no UI left to change it - EXCEPT the
+// Concealer/Noise master toggles just below (see this function's own
+// forced-state branch): simple view has no UI left to switch either of
+// those (Concealer's own .section-header - toggle-switch AND title, not
+// worth a lone unswitchable "Concealer" heading - is .expert-only; Noise's
+// is moot, its whole section-group already is), so simple view pins them
+// to the
+// one sensible state instead of leaving whatever expert view last left
+// them at - Concealer is the whole point of this app, Noise an advanced
+// add-on, so simple view always wants the former on and the latter off.
+function updateExpertViewVisibility() {
+  const expert = Boolean(els.expertViewToggle && els.expertViewToggle.checked);
+  document.querySelectorAll('.expert-only').forEach((el) => {
+    el.classList.toggle('simple-hidden', !expert);
+  });
+  // Lets style.css retighten the Concealer panel-row's layout ONLY in
+  // simple view (see its own .simple-view rules) - with most of
+  // .concealer-controls-panel's rows hidden, only "Concealing likelihood"
+  // is left, far shorter than .concealer-level-panel's fader (plus, on
+  // debug.html, its level meters), which otherwise left a lot of dead
+  // white space below that one row (panel-row's default align-items:
+  // stretch matches the taller panel's height).
+  document.body.classList.toggle('simple-view', !expert);
+  if (!expert) {
+    // .checked + a dispatched 'change' reuses each toggle's own existing
+    // listener (visibility + live worker update if a session is running)
+    // instead of duplicating that logic here - same pattern as the
+    // keyboard shortcuts' stepSlider further up.
+    if (els.concealerEnabledToggle && !els.concealerEnabledToggle.checked) {
+      els.concealerEnabledToggle.checked = true;
+      els.concealerEnabledToggle.dispatchEvent(new Event('change'));
+    }
+    if (els.noiseEnabledToggle && els.noiseEnabledToggle.checked) {
+      els.noiseEnabledToggle.checked = false;
+      els.noiseEnabledToggle.dispatchEvent(new Event('change'));
+    }
+  }
+  updateSpectrogramAxisVisibility(); // DEBUG_MODE only - a no-op call otherwise, see that function's own guard
+}
+
 function updateConcealerDependentVisibility() {
   const enabled = els.concealerEnabledToggle.checked;
   document.querySelectorAll('.concealer-dependent').forEach((el) => {
@@ -2784,3 +2837,12 @@ populateDevices().catch((e) => {
 preloadModels();
 preloadNoiseIfNeeded(); // no-op unless Noise starts checked (e.g. a future saved-settings restore) - see that function's own header
 preloadSileroIfNeeded(); // no-op unless a VAD dropdown starts on Silero (same reasoning) - see that function's own header
+
+// Run AFTER every listener above (notably concealerEnabledToggle's/
+// noiseEnabledToggle's own) is attached - updateExpertViewVisibility's
+// forced-state branch dispatches 'change' on those two, which needs them
+// already wired to do anything.
+updateExpertViewVisibility();
+if (els.expertViewToggle) {
+  els.expertViewToggle.addEventListener('change', updateExpertViewVisibility);
+}

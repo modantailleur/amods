@@ -22,6 +22,7 @@ body {
   .viz-status-dot { background: #40434a; }
   .viz-dot-neutral { background: #40434a; }
   .toggle-slider { background: #40434a; }
+  .expert-view-toggle-pill { border-color: #40434a; color: #9aa1ab; }
   #debug-start-stop-btn, #debug-stop-btn { background: #26282d; border-color: #3a3d44; color: #9aa1ab; }
   .echo-calibration-card { background: #1b2436 !important; border-color: #2d3e5c !important; }
   .echo-calibration-text { color: #9db8ec; }
@@ -31,6 +32,56 @@ h1 {
   font-size: 1.4rem;
   text-align: center;
   margin-bottom: 0;
+}
+
+/* "Expert view" toggle (see index.html's/debug.html's own markup comment,
+   and main.js's updateExpertViewVisibility) - centered directly under the
+   title, deliberately NOT the sliding .toggle-switch every "Concealer"/
+   "Noise"/etc. .section-header below uses: a solid pill that swaps fill
+   color on check, read as a page-wide mode switch rather than one more
+   section among those. */
+.expert-view-row {
+  display: flex;
+  justify-content: center;
+  margin-block: 10px 18px;
+}
+
+.expert-view-toggle {
+  cursor: pointer;
+  display: inline-block;
+}
+
+.expert-view-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.expert-view-toggle-pill {
+  display: inline-block;
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1.5px solid #cbd0d8;
+  color: #5a6472;
+  background: transparent;
+  transition: background-color 150ms linear, color 150ms linear, border-color 150ms linear;
+}
+
+.expert-view-toggle input:checked + .expert-view-toggle-pill {
+  background: #2f6fed;
+  border-color: #2f6fed;
+  color: #fff;
+}
+
+.expert-view-toggle input:focus-visible + .expert-view-toggle-pill {
+  outline: 2px solid #2f6fed;
+  outline-offset: 2px;
 }
 
 .panel {
@@ -371,6 +422,97 @@ h1 {
   min-width: 0;
 }
 
+/* Simple view only (body.simple-view, set by main.js's
+   updateExpertViewVisibility) - with most of .concealer-controls-panel's
+   rows hidden, only "Concealing likelihood" is left: one short row next to
+   .concealer-level-panel's tall fader (plus, on debug.html, its level
+   meters, taller still). Two separate bordered boxes side by side read as
+   unbalanced once one of them is this empty, so simple view drops the
+   inner boxes and turns .panel-row itself into the single card instead.
+   Side by side (row), the short "Concealing likelihood" row has nothing
+   to line up against in a column that tall, so it floats awkwardly either
+   centered or pinned to one edge - stacking instead (column) avoids that:
+   the slider is its own full-width row up top, and the fader/meters are
+   simply whatever height they are underneath, with a plain horizontal
+   divider standing in for the border/title that used to mark the two
+   apart. */
+body.simple-view .panel-row {
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #dcdfe4;
+  border-radius: 10px;
+  padding: 14px 16px;
+  gap: 14px;
+}
+
+body.simple-view .panel-row .panel {
+  background: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+}
+
+/* "Concealer controls"/"Concealer level" named each box when there were
+   two of them - redundant now that it's one card with no boxes left to
+   tell apart (same reasoning as dropping the "Concealer" section label
+   once its toggle-switch was gone). */
+body.simple-view .panel-row .panel h2 {
+  display: none;
+}
+
+body.simple-view .panel-row .concealer-level-panel {
+  padding-top: 14px;
+  border-top: 1px solid #e3e6ea;
+}
+
+/* debug.html only (index.html's concealer-level-panel has no legend/bars -
+   just the fader-row, already fine stacked). Normally
+   .concealer-level-content stacks fader-row/legend/bars in one column
+   (tall and narrow, meant to sit in .concealer-level-panel's fixed 130px-
+   wide flex column next to Concealer controls) - in simple view there's no
+   neighboring panel constraining the width anymore, so a 2-column grid
+   puts the fader beside the legend+bars instead (fader spanning both
+   rows), trading that height for width and keeping the card shorter. */
+body.simple-view .concealer-level-content {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  column-gap: 20px;
+  row-gap: 4px;
+}
+
+body.simple-view .concealer-level-content .fader-row {
+  grid-column: 1;
+  grid-row: 1 / 3;
+}
+
+body.simple-view .concealer-level-content .level-meter-legend {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: flex-start;
+}
+
+body.simple-view .concealer-level-content .level-meter-bars {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+/* The stacked label-above-slider layout just above exists so a long label
+   never forces the (potentially many-row) controls panel wider - moot
+   with only one row left, so simple view puts the label back next to the
+   slider instead, like every other single-row panel (e.g. Audio devices)
+   already does. */
+body.simple-view .concealer-controls-panel .row {
+  flex-wrap: nowrap;
+  margin-block: 0;
+}
+
+body.simple-view .concealer-controls-panel .row label {
+  flex: none;
+}
+
 /* VAD/Sensitivity/Speech-shaped purity rows only apply to the
    speech-shaped noise color - hidden (not removed - visibility, not
    display, so the row keeps its layout space) whenever "Type" is set to
@@ -416,6 +558,29 @@ h1 {
 .viz-dependent.is-hidden,
 .debug-dependent.is-hidden,
 .speaker-mode-dependent.is-hidden {
+  display: none;
+}
+
+/* "Expert view" toggle (see main.js's updateExpertViewVisibility) - marks
+   every row/section-group that's hidden while it's unchecked: everything
+   in Concealer controls except "Concealing likelihood", "Decision
+   interval" in Audio devices, the Progress/Latency/status .status-panel,
+   plus the whole Noise/Visualization/Debug section-groups. The preload
+   progress bar (#loading-message/#loading-progress, BEFORE .status-panel
+   in both files) is deliberately left out of .expert-only - unlike
+   .status-panel's own "Running"/"Paused" status line, it's the one thing
+   a simple-view user still needs to see before Start becomes pressable.
+   Deliberately a SEPARATE modifier class (.simple-hidden,
+   not .is-hidden) rather than reusing .is-hidden like every rule above -
+   several of these rows (e.g. the bed-strategy-dependent ones) are ALSO
+   toggled by one of those other, fully independent conditions, and two
+   different toggle functions fighting over one shared class is exactly
+   the bug a shared .echo-vad-gated-dependent.is-hidden row once hit (see
+   this project's own git history) - a dedicated class can't collide with
+   those no matter how it's combined. Most of "Audio devices" and
+   "Concealing likelihood"/"Concealer level" are deliberately never
+   .expert-only - see the checkbox's own HTML comment for why. */
+.expert-only.simple-hidden {
   display: none;
 }
 

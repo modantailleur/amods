@@ -14,6 +14,26 @@ Enter — play / resume
 + / − — concealer level ±1 dB
 p / m — concealing likelihood ±0.1">ⓘ</span></h1>
 
+  <!-- On by default (the full control set, unchanged from before this
+       existed) - unchecking it hides every .expert-only element (see
+       style.css/main.js's updateExpertViewVisibility) rather than resetting
+       them, so whatever they're set to keeps applying, just without a
+       control to change it. Most of "Audio devices" below (only "Decision
+       interval" is .expert-only) and "Concealer"'s own Concealing
+       likelihood/level panels are deliberately left out of .expert-only -
+       see this checkbox's own main.js wiring for exactly what is. Styled
+       as its own centered pill/chip (.expert-view-toggle), not the sliding
+       .toggle-switch every "Concealer"/"Noise"/etc. section-header uses
+       below - this isn't one more section among those, it's a mode switch
+       for the whole page, so it deliberately reads as a different kind of
+       control. -->
+  <div class="expert-view-row">
+    <label class="expert-view-toggle">
+      <input type="checkbox" id="expert-view-toggle" checked />
+      <span class="expert-view-toggle-pill">Expert view</span>
+    </label>
+  </div>
+
   <section class="panel">
     <h2>Audio devices</h2>
     <div class="device-row">
@@ -32,7 +52,7 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
     <div class="row">
       <label><input type="checkbox" id="speaker-mode-toggle" /> Echo cancelation (for speakers)</label>
     </div>
-    <div class="row">
+    <div class="row expert-only">
       <label for="trigger-interval-select">Decision interval</label>
       <select id="trigger-interval-select" title="How often a fresh speech/no-speech decision is made. The VAD always analyzes the last 50ms of audio either way - this only controls how often it re-checks, trading reaction latency for a steadier decision.">
         <option value="10">10 ms</option>
@@ -45,7 +65,7 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
   </section>
 
   <div class="section-group">
-    <div class="section-header">
+    <div class="section-header expert-only">
       <label class="toggle-switch">
         <input type="checkbox" id="concealer-enabled-toggle" checked />
         <span class="toggle-slider"></span>
@@ -55,14 +75,14 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
     <div class="panel-row concealer-dependent">
       <section class="panel concealer-controls-panel">
         <h2>Concealer controls</h2>
-        <div class="row">
+        <div class="row expert-only">
           <label for="vad-type-select">VAD</label>
           <select id="vad-type-select">
             <option value="ten" selected>TEN VAD</option>
             <option value="silero">Silero</option>
           </select>
         </div>
-        <div class="row">
+        <div class="row expert-only">
           <label for="denoiser-select">Denoiser</label>
           <select id="denoiser-select">
             <option value="none">None</option>
@@ -75,17 +95,17 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
           <input type="range" id="concealing-rate" min="0.1" max="0.9" step="0.1" value="0.5" />
           <span id="concealing-rate-value" class="value">0.5</span>
         </div>
-        <div class="row">
+        <div class="row expert-only">
           <label for="concealer-memory-rate">Concealing purity</label>
           <input type="range" id="concealer-memory-rate" min="0.1" max="0.9" step="0.1" value="0.8" />
           <span id="concealer-memory-rate-value" class="value">0.8</span>
         </div>
-        <div class="row">
+        <div class="row expert-only">
           <label for="concealing-smoothness">Concealing smoothness</label>
           <input type="range" id="concealing-smoothness" min="0" max="1" step="0.1" value="0.8" />
           <span id="concealing-smoothness-value" class="value">0.8</span>
         </div>
-        <div class="row">
+        <div class="row expert-only">
           <label for="concealing-overlap">Concealing overlap</label>
           <input type="range" id="concealing-overlap" min="0" max="1" step="0.5" value="0.5" />
           <span id="concealing-overlap-value" class="value">0.5</span>
@@ -102,7 +122,7 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
     </div>
   </div>
 
-  <div class="section-group">
+  <div class="section-group expert-only">
     <div class="section-header">
       <label class="toggle-switch">
         <input type="checkbox" id="noise-enabled-toggle" />
@@ -178,7 +198,7 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
     <div class="progress-bar"><div id="echo-calibration-progress-fill" class="progress-fill"></div></div>
   </div>
 
-  <section class="status-panel">
+  <section class="status-panel expert-only">
     <div class="row"><span>Progress:</span><span id="progress">—</span></div>
     <div class="row"><span>Latency:</span><span id="latency">—</span></div>
     <p id="status" class="status-text">Idle — press ▶ to begin</p>
