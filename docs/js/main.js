@@ -2149,9 +2149,24 @@ els.micSelect.addEventListener('change', () => {
 });
 els.speakerSelect.addEventListener('change', () => updateWarnings());
 
+// Simple view shows this as a percentage ("50 %") rather than the raw
+// 0.1-0.9 value expert view uses - friendlier for the one slider a
+// non-expert user actually sees, without changing what's stored/sent to
+// the worker (still the raw value either way). Also called from
+// updateExpertViewVisibility() so switching views reformats the text
+// immediately, without waiting for the next drag.
+function updateConcealingRateValueText() {
+  if (document.body.classList.contains('simple-view')) {
+    const pct = Math.round(parseFloat(els.concealingRate.value) * 100);
+    els.concealingRateValue.textContent = `${pct} %`;
+  } else {
+    els.concealingRateValue.textContent = els.concealingRate.value;
+  }
+}
+
 els.concealingRate.addEventListener('input', () => {
   const threshold = rateToThreshold(els.concealingRate.value);
-  els.concealingRateValue.textContent = els.concealingRate.value;
+  updateConcealingRateValueText();
   if (worker && running) worker.postMessage({ type: 'setConcealingThreshold', value: threshold });
 });
 
@@ -2672,6 +2687,7 @@ function updateExpertViewVisibility() {
     if (!expert) els.concealingRate.setAttribute('orient', 'vertical');
     else els.concealingRate.removeAttribute('orient');
   }
+  updateConcealingRateValueText();
   if (!expert) {
     // .checked + a dispatched 'change' reuses each toggle's own existing
     // listener (visibility + live worker update if a session is running)
