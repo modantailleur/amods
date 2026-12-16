@@ -240,6 +240,17 @@ let denoiserWorker = null; // separate Worker/thread for denoiser inference - se
 let running = false; // a session (mic or debug replay) exists - true whether it's actively playing OR paused; only stop() clears it
 let paused = false; // the existing session's AudioContext is suspended (see pause() and play()'s resume branch) - the worker/concealer/memory queue stay fully alive and untouched, only real-time chunk delivery halts
 let activeSource = null; // 'mic' | 'debug' | null (idle) - which source currently feeds the one shared engine; see connectSource()
+// modelsReady flips once preloadModels() finishes (success or failure - see
+// its own catch, which still allows starting so the worker can retry) -
+// combined with noisePreloadPending below (see preloadNoiseIfNeeded) by
+// refreshStartButtonsDisabled() to decide whether Start can be pressed yet.
+let modelsReady = false;
+// True while a recorded noise color's audio file is being downloaded ahead
+// of Start, because Noise is toggled on - see preloadNoiseIfNeeded(). Stays
+// false for white/pink/speechShaped (nothing to download) and whenever
+// Noise is off, so toggling Noise off never has to wait on anything.
+let noisePreloadPending = false;
+let noisePreloadToken = 0; // bumps on every preloadNoiseIfNeeded() call - lets a stale in-flight fetch for a since-abandoned selection recognize it's been superseded and not clobber the current one's state/UI when it resolves
 // "Decision interval" (Audio devices section) - how many samples make up
 // one chunk for this session, read once from els.triggerIntervalSelect in
 // ensureEngine (same fixed-for-the-session treatment as speakerModeToggle),
@@ -629,14 +640,78 @@ async function preloadModels() {
         }
       })
     );
+    if (!noisePreloadPending) { els.loadingMessage.hidden = true; els.loadingProgress.hidden = true; }
+  } catch (e) {
+    els.loadingMessage.textContent = `Could not preload models: ${e.message}. You can still press ▶ to load them then.`;
+    if (!noisePreloadPending) els.loadingProgress.hidden = true;
+  } finally {
+    modelsReady = true;
+    refreshStartButtonsDisabled();
+  }
+}
+
+// Warms the browser's own HTTP cache for a recorded "Noise controls" color
+// (see RECORDED_NOISE_COLORS/recorded-noise-generator.js) BEFORE Start is
+// pressed, whenever Noise is toggled on and the selected type is one of
+// those real clips (white/pink/speechShaped are synthesized, nothing to
+// download). Without this, the exact same fetch() only happened lazily
+// inside the worker's own RecordedNoiseGenerator once a session was already
+// running - fine for switching types/toggling Noise mid-session (noise
+// just plays silence for a moment while it loads), but meant Start could be
+// pressed, and the algorithm could start concealing, before the file
+// backing an already-enabled Noise was even requested. Gates
+// noisePreloadPending (see refreshStartButtonsDisabled) for exactly as long
+// as the download takes - reusing it for its own fetch here still means
+// the worker's later fetch resolves instantly from cache rather than
+// hitting the network again, same reasoning as preloadModels() above.
+// Only called while idle (see this function's own two callers below) -
+// once a session is already running, the existing lazy/non-blocking worker
+// load is enough and this is skipped entirely.
+async function preloadNoiseIfNeeded() {
+  const entry = els.noiseEnabledToggle.checked ? RECORDED_NOISE_COLORS[els.noiseTypeSelect.value] : null;
+  const token = ++noisePreloadToken; // lets a stale call recognize a newer one has since taken over, and not clobber its state/UI when this one resolves
+
+  if (!entry) {
+    noisePreloadPending = false;
+    refreshStartButtonsDisabled();
+    return;
+  }
+
+  noisePreloadPending = true;
+  refreshStartButtonsDisabled();
+  els.loadingMessage.textContent = `Downloading "${entry.label}" noise sound…`;
+  els.loadingMessage.hidden = false;
+  els.loadingProgress.hidden = false;
+  els.loadingProgressFill.style.width = '0%';
+
+  try {
+    const response = await fetch(entry.audioPath);
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${entry.audioPath})`);
+    const total = Number(response.headers.get('content-length')) || 0;
+    if (response.body && total > 0) {
+      const reader = response.body.getReader();
+      let loaded = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        loaded += value.length;
+        if (token === noisePreloadToken) els.loadingProgressFill.style.width = `${Math.min(100, (loaded / total) * 100)}%`;
+      }
+    } else {
+      await response.arrayBuffer();
+    }
+    if (token !== noisePreloadToken) return; // superseded meanwhile - whichever call replaced this one owns noisePreloadPending/the loading UI now
+    noisePreloadPending = false;
     els.loadingMessage.hidden = true;
     els.loadingProgress.hidden = true;
   } catch (e) {
-    els.loadingMessage.textContent = `Could not preload models: ${e.message}. You can still press ▶ to load them then.`;
+    console.error(`[preloadNoiseIfNeeded] failed to preload ${entry.audioPath}`, e);
+    if (token !== noisePreloadToken) return;
+    noisePreloadPending = false;
+    els.loadingMessage.textContent = `Could not preload the noise sound: ${e.message}. You can still press ▶ to load it then.`;
     els.loadingProgress.hidden = true;
   } finally {
-    els.startStopBtn.disabled = false;
-    if (DEBUG_MODE && els.debugStartStopBtn) els.debugStartStopBtn.disabled = false;
+    if (token === noisePreloadToken) refreshStartButtonsDisabled();
   }
 }
 
@@ -1260,6 +1335,17 @@ function pause() {
   updateStartStopUI();
 }
 
+// Combines modelsReady and noisePreloadPending (see their own declarations
+// above) into the two Start buttons' disabled state. Only called from idle
+// paths (preloadModels()'s finally, updateStartStopUI's !running branch,
+// preloadNoiseIfNeeded below) - once running, updateStartStopUI's own per-
+// source pause/resume/switch logic governs disabled instead.
+function refreshStartButtonsDisabled() {
+  const disabled = !modelsReady || noisePreloadPending;
+  els.startStopBtn.disabled = disabled;
+  if (DEBUG_MODE && els.debugStartStopBtn) els.debugStartStopBtn.disabled = disabled;
+}
+
 function setAllTransportButtonsDisabled(disabled) {
   els.startStopBtn.disabled = disabled;
   els.stopBtn.disabled = disabled;
@@ -1284,15 +1370,14 @@ function updateStartStopUI() {
     els.startStopBtn.textContent = '▶';
     els.startStopBtn.title = 'Start';
     els.startStopBtn.setAttribute('aria-label', 'Start');
-    els.startStopBtn.disabled = false;
     els.stopBtn.disabled = true;
     if (DEBUG_MODE && els.debugStartStopBtn) {
       els.debugStartStopBtn.textContent = '▶';
       els.debugStartStopBtn.title = 'Start debug replay';
       els.debugStartStopBtn.setAttribute('aria-label', 'Start debug replay');
-      els.debugStartStopBtn.disabled = false;
     }
     if (DEBUG_MODE && els.debugStopBtn) els.debugStopBtn.disabled = true;
+    refreshStartButtonsDisabled(); // both Start buttons - gated on modelsReady/noisePreloadPending, see that function
     return;
   }
 
@@ -2374,6 +2459,7 @@ updateNoiseTypeDependentVisibility();
 els.noiseTypeSelect.addEventListener('change', () => {
   updateNoiseTypeDependentVisibility();
   if (worker && running) worker.postMessage({ type: 'setConcealingNoiseType', value: els.noiseTypeSelect.value });
+  if (!running) preloadNoiseIfNeeded(); // idle only - a running session's worker loads its own copy lazily/non-blockingly instead, see that function's own header
 });
 
 els.concLevel.addEventListener('input', () => {
@@ -2477,6 +2563,7 @@ els.concealerEnabledToggle.addEventListener('change', () => {
 els.noiseEnabledToggle.addEventListener('change', () => {
   updateNoiseDependentVisibility();
   if (worker && running) worker.postMessage({ type: 'setNoiseEnabled', value: els.noiseEnabledToggle.checked });
+  if (!running) preloadNoiseIfNeeded(); // idle only - see that function's own header
 });
 
 if (DEBUG_MODE && els.speakerModeToggle) {
@@ -2545,3 +2632,4 @@ populateDevices().catch((e) => {
   els.status.textContent = `Could not list audio devices: ${e.message}`;
 });
 preloadModels();
+preloadNoiseIfNeeded(); // no-op unless Noise starts checked (e.g. a future saved-settings restore) - see that function's own header
