@@ -947,19 +947,18 @@ async function ensureEngine() {
     } else if (msg.type === 'error') {
       els.status.textContent = `Engine error: ${msg.message}`;
     } else if (msg.type === 'ready') {
-      els.status.textContent = 'Running';
       // "Start from pre-filled queue"/"...(debug voice only)" are each a
       // persistent intent, not a one-shot action - if either is checked,
-      // every fresh engine (including after a Stop/Play, since stop()
-      // tears the whole worker down and a new one starts with an empty
-      // memory) loads a pre-filled set right away, with no confirm needed
-      // (there's nothing to replace yet this early) - loadPrefilledMemory
-      // itself picks which one (debug voice takes priority if both are
-      // checked). See its own listeners below for the "already running,
-      // queue has clips" confirm case.
-      if (DEBUG_MODE && ((els.prefillMemoryToggle && els.prefillMemoryToggle.checked) || (els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked))) {
-        loadPrefilledMemory();
-      }
+      // every fresh engine (including after a Stop/Play, since stop() tears
+      // the whole worker down and a new one starts with an empty memory)
+      // starts with a pre-filled set already in place. That fetch/load
+      // itself happened earlier, in ensureEngine() below, bundled straight
+      // into the 'init' message this 'ready' is the reply to - NOT here,
+      // which used to race the engine already processing live audio on an
+      // empty memory queue for however long that fetch took. See its own
+      // listeners further below for the "already running, queue has clips"
+      // confirm-then-swap case - unrelated to this 'ready' handler.
+      els.status.textContent = 'Running';
     } else if (msg.type === 'denoiseRequest') {
       // Relay to the separate denoiser worker (see below) rather than
       // handling it here - the whole point is that this heavy inference
@@ -1033,8 +1032,31 @@ async function ensureEngine() {
     denoiserWorker.postMessage({ type: 'init', path: denoiserPath, sr });
   }
 
+  // "Start from pre-filled queue"/"...(debug voice only)" (debug.html
+  // only) - fetched HERE, before 'init' is even sent, and bundled straight
+  // into that same message below as a Transferable (initialMemoryBuffer)
+  // so worker-engine.js's init() can populate the concealer's memory
+  // synchronously, before it ever posts back 'ready' - i.e. before the
+  // engine can process a single real-time chunk. This used to instead
+  // fetch AFTER 'ready' (see the 'ready' message handler above), racing
+  // the engine already starting to process live audio on an empty memory
+  // queue for however long that fetch took - fine on a fast/warm-cache
+  // connection, not guaranteed on a slower one.
+  let initialMemoryBuffer = null;
+  if (DEBUG_MODE) {
+    const useDebugVoice = Boolean(els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked);
+    const toggle = useDebugVoice ? els.prefillDebugVoiceToggle : els.prefillMemoryToggle;
+    try {
+      initialMemoryBuffer = await fetchPrefilledMemoryBuffer();
+    } catch (e) {
+      if (toggle) toggle.checked = false;
+      els.status.textContent = `Failed to load the pre-filled memory queue: ${e.message}`;
+    }
+  }
+
   worker.postMessage({
     type: 'init',
+    initialMemoryBuffer,
     config: {
       sr,
       vadType: els.vadTypeSelect.value, // 'ten' (default) or 'silero' - see worker-engine.js's init()
@@ -1181,7 +1203,7 @@ async function ensureEngine() {
       listenConcealer: true,
       listenNoise: true,
     },
-  });
+  }, initialMemoryBuffer ? [initialMemoryBuffer] : []);
 
   workletNode.connect(audioContext.destination);
 
@@ -2422,17 +2444,34 @@ if (DEBUG_MODE && els.concealerSeriesStartToggle) {
 // "Start from pre-filled queue"/"...(debug voice only)" - debug.html only.
 // Fetches whichever path currently applies (DEBUG_PREFILLED_MEMORY_PATH
 // takes priority over PREFILLED_MEMORY_PATH when both checkboxes are
-// checked - only ONE queue is ever actually loaded, never merged) and
-// loads it into the running worker's memory (see memory-io.js's format);
-// on failure, unchecks whichever box was actually used and alerts.
+// checked - only ONE queue is ever actually loaded, never merged), raw
+// bytes only (see memory-io.js's format) - deciding what to DO with them is
+// left to each caller: ensureEngine() below bundles them straight into a
+// brand new session's 'init' message, loadPrefilledMemory() further down
+// posts them to an ALREADY RUNNING session's worker instead. Returns null
+// if neither checkbox is checked.
+async function fetchPrefilledMemoryBuffer() {
+  const useDebugVoice = Boolean(els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked);
+  const useRegular = Boolean(els.prefillMemoryToggle && els.prefillMemoryToggle.checked);
+  if (!useDebugVoice && !useRegular) return null;
+  const path = useDebugVoice ? DEBUG_PREFILLED_MEMORY_PATH : PREFILLED_MEMORY_PATH;
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${path})`);
+  return response.arrayBuffer();
+}
+
+// Loads whichever queue fetchPrefilledMemoryBuffer() picks into an ALREADY
+// RUNNING worker's memory - the "checking/re-checking a box while a session
+// is already up" case (see confirmAndLoadPrefilledMemory below, its only
+// caller). ensureEngine() does NOT go through here for a brand new session -
+// see its own comment for why - so this posting a separate 'loadMemory'
+// message is specifically the live-swap path, not the startup one.
 async function loadPrefilledMemory() {
   const useDebugVoice = Boolean(els.prefillDebugVoiceToggle && els.prefillDebugVoiceToggle.checked);
-  const path = useDebugVoice ? DEBUG_PREFILLED_MEMORY_PATH : PREFILLED_MEMORY_PATH;
   const toggle = useDebugVoice ? els.prefillDebugVoiceToggle : els.prefillMemoryToggle;
   try {
-    const response = await fetch(path);
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${path})`);
-    const buffer = await response.arrayBuffer();
+    const buffer = await fetchPrefilledMemoryBuffer();
+    if (!buffer) return;
     worker.postMessage({ type: 'loadMemory', buffer }, [buffer]);
   } catch (e) {
     toggle.checked = false;

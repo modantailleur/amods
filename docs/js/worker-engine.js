@@ -90,7 +90,16 @@ function createSpecAnalyzers() {
   };
 }
 
-async function init(cfg) {
+// initialMemoryBuffer (debug.html's "Start from pre-filled queue" checkboxes
+// only - see main.js's ensureEngine()) is applied below, right after
+// `concealer` is constructed and before postMessage({type: 'ready'}) - i.e.
+// before the engine can possibly process a single real-time chunk. Passed
+// as a second argument rather than folded into cfg since it's a
+// Transferable ArrayBuffer (see the 'init' case above), not a plain config
+// value. main.js fetches it BEFORE sending 'init' specifically so this
+// never races real-time processing starting on an empty memory queue - see
+// that call site's own comment for the bug this replaced.
+async function init(cfg, initialMemoryBuffer) {
   sr = cfg.sr;
   chunkSize = cfg.chunkSize ?? 2400;
   debugTelemetry = Boolean(cfg.debugTelemetry);
@@ -249,6 +258,11 @@ async function init(cfg) {
     // newer feature living entirely inside the 'wiener' bed strategy.)
   };
   concealer = new GranSpeechMask(cfg.sr, concealerConfig, { denoiser: remoteDenoiser, vad: concealerVad });
+  // Same wholesale replacement 'loadMemory' does later (see that case's own
+  // comment) - done here instead, synchronously, with nothing left to await
+  // before postMessage({type: 'ready'}) below, so the very first chunk this
+  // session ever processes already sees the full pre-filled queue.
+  if (initialMemoryBuffer) concealer.memory = deserializeMemory(initialMemoryBuffer);
 
   // Always-on (not debugTelemetry-gated - see the [HEALTH] log below for why)
   // - a single line establishing the session's config up front, so a
@@ -627,7 +641,7 @@ self.onmessage = (event) => {
   const msg = event.data;
   switch (msg.type) {
     case 'init':
-      init(msg.config).catch((e) => {
+      init(msg.config, msg.initialMemoryBuffer).catch((e) => {
         console.error('[ERROR] worker-engine init failed (session never started - check vadType/denoiser model loading above):', e);
         postMessage({ type: 'error', message: String(e) });
       });
