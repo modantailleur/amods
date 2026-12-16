@@ -1103,11 +1103,11 @@ async function ensureEngine() {
       concealerBedRatio: els.concealerBedRatio ? bedRatioDbToRatio(parseFloat(els.concealerBedRatio.value)) : 0.15,
       // "Echo decay"/"Random delay"/"Echo delay (s)"/"Echo delay range (s)"
       // (debug.html only - see concealer-echo.js) - null-safe like
-      // concealerRankDecay above. Defaults to 0.15 decay, Random delay
+      // concealerRankDecay above. Defaults to 0.3 decay, Random delay
       // unchecked (the cheap fixed-interval comb filter - see concealer-
       // echo.js's own header), fixed delay 0.3s - settled on after tuning
       // this via debug.html, same as the bed strategy defaults above.
-      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.15,
+      concealerEchoDecay: els.concealerEchoDecay ? parseFloat(els.concealerEchoDecay.value) : 0.3,
       concealerEchoVadGated: els.concealerEchoVadGatedToggle ? els.concealerEchoVadGatedToggle.checked : true,
       concealerEchoVadFadeSeconds: els.concealerEchoVadFade ? parseFloat(els.concealerEchoVadFade.value) : 0.3,
       concealerEchoRandomDelay: Boolean(els.concealerEchoRandomDelayToggle && els.concealerEchoRandomDelayToggle.checked),

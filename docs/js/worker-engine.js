@@ -305,7 +305,7 @@ async function init(cfg, initialMemoryBuffer) {
     // 'setConcealerEchoDelay'/'setConcealerEchoMinDelay'/
     // 'setConcealerEchoMaxDelay'/'setConcealerEchoVadGated'/
     // 'setConcealerEchoVadFadeSeconds' below.
-    concealer_echo_decay: cfg.concealerEchoDecay ?? 0.15,
+    concealer_echo_decay: cfg.concealerEchoDecay ?? 0.3,
     concealer_echo_random_delay: cfg.concealerEchoRandomDelay ?? false,
     concealer_echo_delay_seconds: cfg.concealerEchoDelaySeconds ?? 0.3,
     concealer_echo_min_delay_seconds: cfg.concealerEchoMinDelaySeconds ?? 0.3,
