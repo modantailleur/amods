@@ -76,6 +76,16 @@ h1 {
   opacity: 0.7;
 }
 
+/* Same hover-only-hint idea as .playback-hint above, but for the page-wide
+   keyboard shortcuts (see main.js's keydown listener) - sits next to the
+   h1 title since it applies everywhere, not to one control. */
+.info-hint {
+  cursor: help;
+  font-size: 1rem;
+  opacity: 0.6;
+  vertical-align: middle;
+}
+
 .value {
   font-weight: 600;
   min-width: 3em;

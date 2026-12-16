@@ -1877,6 +1877,57 @@ if (DEBUG_MODE && els.debugStartStopBtn) {
   });
 }
 
+// Keyboard shortcuts - Space/Enter mirror startStopBtn's pause/play halves
+// individually (not a toggle, unlike the button's own click handler above)
+// so each key always does one thing. +/- and p/m step a slider by exactly
+// one of its own `step` increments and dispatch a real 'input' event so
+// the slider's existing listener (which formats its label and posts the
+// live worker update) runs unchanged - no duplicated logic. Ignored while
+// focus is in a form control, so typing/native slider-arrow-key handling
+// and button space/enter activation aren't double-handled.
+function stepSlider(el, direction) {
+  if (!el) return;
+  const step = parseFloat(el.step) || 1;
+  const min = parseFloat(el.min);
+  const max = parseFloat(el.max);
+  const next = Math.min(max, Math.max(min, parseFloat(el.value) + direction * step));
+  if (next === parseFloat(el.value)) return;
+  el.value = next;
+  el.dispatchEvent(new Event('input'));
+}
+
+window.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+
+  if (e.key === ' ') {
+    if (running && activeSource === 'mic' && !paused) {
+      e.preventDefault();
+      pause();
+    }
+  } else if (e.key === 'Enter') {
+    if (!(running && activeSource === 'mic' && !paused)) {
+      e.preventDefault();
+      play('mic').catch((err) => {
+        els.status.textContent = `Failed to start: ${err.message}`;
+        updateStartStopUI();
+      });
+    }
+  } else if (e.key === '+' || e.key === '=') {
+    e.preventDefault();
+    stepSlider(els.concLevel, 1);
+  } else if (e.key === '-') {
+    e.preventDefault();
+    stepSlider(els.concLevel, -1);
+  } else if (e.key === 'p' || e.key === 'P') {
+    e.preventDefault();
+    stepSlider(els.concealingRate, 1);
+  } else if (e.key === 'm' || e.key === 'M') {
+    e.preventDefault();
+    stepSlider(els.concealingRate, -1);
+  }
+});
+
 if (DEBUG_MODE && els.debugStopBtn) {
   els.debugStopBtn.addEventListener('click', () => {
     if (running) stop();
