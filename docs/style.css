@@ -424,26 +424,31 @@ h1 {
 
 /* Simple view only (body.simple-view, set by main.js's
    updateExpertViewVisibility) - with most of .concealer-controls-panel's
-   rows hidden, only "Concealing likelihood" is left: one short row next to
-   .concealer-level-panel's tall fader (plus, on debug.html, its level
-   meters, taller still). Two separate bordered boxes side by side read as
-   unbalanced once one of them is this empty, so simple view drops the
-   inner boxes and turns .panel-row itself into the single card instead.
-   Side by side (row), the short "Concealing likelihood" row has nothing
-   to line up against in a column that tall, so it floats awkwardly either
-   centered or pinned to one edge - stacking instead (column) avoids that:
-   the slider is its own full-width row up top, and the fader/meters are
-   simply whatever height they are underneath, with a plain horizontal
-   divider standing in for the border/title that used to mark the two
-   apart. */
+   rows hidden, only "Concealing likelihood" is left. Two separate bordered
+   boxes side by side read as unbalanced once one of them is this empty, so
+   simple view drops the inner boxes and turns .panel-row itself into the
+   single card instead, with the two remaining controls centered together
+   inside it - a vertical "Concealing likelihood" slider (main.js toggles
+   the same .vertical-fader class/orient attribute #conc-level always
+   carries) right next to "Concealer level"'s own fader, matching its
+   orientation rather than sitting above it as a horizontal row. */
 body.simple-view .panel-row {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  /* flex-start, not center: on debug.html, .concealer-level-panel (fader
+     + level meters) is taller overall than .concealer-controls-panel
+     (just the one slider) - center would vertically center the shorter
+     panel as a whole block against the taller one, pushing its label
+     down out of line with "Concealer level"'s own. Top-aligning both
+     keeps their labels (and so their sliders right below) level with
+     each other regardless of which panel ends up taller. */
+  align-items: flex-start;
+  justify-content: center;
   background: #fff;
   border: 1px solid #dcdfe4;
   border-radius: 10px;
   padding: 14px 16px;
-  gap: 14px;
+  gap: 24px;
 }
 
 body.simple-view .panel-row .panel {
@@ -452,40 +457,129 @@ body.simple-view .panel-row .panel {
   border-radius: 0;
   padding: 0;
   margin: 0;
+  flex: none;
 }
 
-/* "Concealer controls"/"Concealer level" named each box when there were
-   two of them - redundant now that it's one card with no boxes left to
-   tell apart (same reasoning as dropping the "Concealer" section label
-   once its toggle-switch was gone). */
-body.simple-view .panel-row .panel h2 {
+/* "Concealer controls" named the box, not the one slider left inside it
+   ("Concealing likelihood" is its own label just below, same reasoning as
+   dropping the "Concealer" section label once its toggle-switch was gone)
+   - redundant now that there's no box left to tell apart from
+   "Concealer level"'s. */
+body.simple-view .concealer-controls-panel h2 {
   display: none;
 }
 
-body.simple-view .panel-row .concealer-level-panel {
-  padding-top: 14px;
-  border-top: 1px solid #e3e6ea;
+/* "Concealer level" keeps its label, restyled to match "Concealing
+   likelihood"'s own caption just beside it (small/gray/centered) rather
+   than the bold blue .panel h2 default, now that it's a caption over one
+   slider rather than a title over a whole box. Grid-placed (see
+   .concealer-level-panel/.concealer-level-content below) rather than a
+   plain block so it sits over just the fader column - on debug.html,
+   which also has the level meters beside the fader, a plain full-width
+   label would center over the fader+meter group as a whole, reading as
+   captioning the meter instead of the slider. */
+body.simple-view .concealer-level-panel h2 {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  /* Same max-width as "Concealing likelihood"'s label just beside it (see
+     below) so both wrap the same way - "Concealer" / "level" here,
+     "Concealing" / "likelihood" there - and so land on the same two-line
+     height, which is what keeps the sliders below them starting at the
+     same y (shared row-gap below is the other half of that). */
+  max-width: 70px;
+  font-size: 0.8rem;
+  font-weight: 400;
+  color: #6b7280;
+  text-align: center;
+  margin: 0;
 }
 
-/* debug.html only (index.html's concealer-level-panel has no legend/bars -
-   just the fader-row, already fine stacked). Normally
-   .concealer-level-content stacks fader-row/legend/bars in one column
-   (tall and narrow, meant to sit in .concealer-level-panel's fixed 130px-
-   wide flex column next to Concealer controls) - in simple view there's no
-   neighboring panel constraining the width anymore, so a 2-column grid
-   puts the fader beside the legend+bars instead (fader spanning both
-   rows), trading that height for width and keeping the card shorter. */
-body.simple-view .concealer-level-content {
+body.simple-view .concealer-controls-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Mirrors .fader-row's own column layout (label/caption, then the
+   vertical slider, then its numeric value, all centered) now that
+   "Concealing likelihood" is a vertical slider standing right next to the
+   fader rather than a horizontal row above it. */
+body.simple-view .concealer-controls-panel .row {
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+body.simple-view .concealer-controls-panel .row label {
+  flex: none;
+  min-width: 0;
+  max-width: 70px;
+  font-size: 0.8rem;
+  color: #6b7280;
+  text-align: center;
+}
+
+/* .row input[type="range"] (base rule, way above) gives every slider in a
+   .row flex:1 and min-width:100px - sized for the wide horizontal sliders
+   that's true of everywhere else, but wrong for this one now that it's a
+   vertical slider matching the fader's own 30x130 (.vertical-fader, which
+   main.js applies to it only in simple view): min-width:100px would floor
+   it to 100px wide regardless of .vertical-fader's own width, and flex:1
+   would size it along the row's now-vertical main axis instead of leaving
+   it at .vertical-fader's fixed 130px. Zeroing both out here lets
+   .vertical-fader's own width/height win instead, so the two sliders end
+   up exactly the same size. */
+body.simple-view .concealer-controls-panel .row input[type="range"] {
+  flex: none;
+  min-width: 0;
+}
+
+body.simple-view .concealer-controls-panel .row .value {
+  min-width: 0;
+  text-align: center;
+}
+
+/* Thin divider standing in for the border/title that used to mark
+   "Concealer controls"/"Concealer level" apart as two boxes. Also the grid
+   that places the "Concealer level" label/fader (column 1) beside the
+   level meters (column 2, debug.html only) - h2 above, see above, and
+   .fader-row below, both pinned to column 1 so the label stays over just
+   the fader regardless of how much wider the meter column ends up. */
+body.simple-view .concealer-level-panel {
+  padding-left: 20px;
+  border-left: 1px solid #e3e6ea;
   display: grid;
   grid-template-columns: auto auto;
-  align-items: center;
+  /* start, not center: on debug.html, row 2 (fader-row vs. the level
+     meters beside it) is as tall as the meters, which are taller than the
+     fader-row itself - center would vertically center the shorter
+     fader-row inside that extra height, opening a gap between the label
+     above it (row 1) and the slider. Top-aligning keeps the slider right
+     under its label regardless of how much taller the meters are. */
+  align-items: start;
   column-gap: 20px;
-  row-gap: 4px;
+  /* Matches "Concealing likelihood"'s own label-to-slider gap (its .row is
+     a flex column with a single gap:8px between all three of its
+     children) - this is the label-to-fader-row half of that same gap. */
+  row-gap: 8px;
 }
 
-body.simple-view .concealer-level-content .fader-row {
+body.simple-view .concealer-level-panel .fader-row {
   grid-column: 1;
-  grid-row: 1 / 3;
+  grid-row: 2;
+}
+
+/* debug.html only (index.html's concealer-level-panel has no legend/bars
+   or the .concealer-level-content wrapper around them - just h2+fader-row
+   directly, already placed by the rules above). display:contents unwraps
+   the wrapper so its own children become grid items of
+   .concealer-level-panel directly, right alongside h2 - a plain nested
+   grid here would keep the label-above-fader alignment scoped to the
+   wrapper's own width, not the whole panel's. */
+body.simple-view .concealer-level-content {
+  display: contents;
 }
 
 body.simple-view .concealer-level-content .level-meter-legend {

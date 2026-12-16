@@ -2662,6 +2662,16 @@ function updateExpertViewVisibility() {
   // white space below that one row (panel-row's default align-items:
   // stretch matches the taller panel's height).
   document.body.classList.toggle('simple-view', !expert);
+  // Simple view turns "Concealing likelihood" into a vertical slider next
+  // to "Concealer level"'s own fader (see style.css's .simple-view rules) -
+  // reuses the exact same mechanism that fader already relies on
+  // (.vertical-fader's CSS plus the "orient" attribute Firefox still wants
+  // alongside it) rather than a second, parallel way to rotate a slider.
+  if (els.concealingRate) {
+    els.concealingRate.classList.toggle('vertical-fader', !expert);
+    if (!expert) els.concealingRate.setAttribute('orient', 'vertical');
+    else els.concealingRate.removeAttribute('orient');
+  }
   if (!expert) {
     // .checked + a dispatched 'change' reuses each toggle's own existing
     // listener (visibility + live worker update if a session is running)
