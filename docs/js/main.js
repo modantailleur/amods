@@ -251,6 +251,12 @@ let modelsReady = false;
 // Noise is off, so toggling Noise off never has to wait on anything.
 let noisePreloadPending = false;
 let noisePreloadToken = 0; // bumps on every preloadNoiseIfNeeded() call - lets a stale in-flight fetch for a since-abandoned selection recognize it's been superseded and not clobber the current one's state/UI when it resolves
+// True while onnxruntime-web + silero_vad.onnx are being downloaded ahead
+// of Start, because either VAD dropdown (Concealer's "VAD" or Noise's own)
+// is set to Silero - see preloadSileroIfNeeded(). Stays false for "TEN VAD"
+// (statically bundled already, nothing to fetch) on both dropdowns.
+let sileroPreloadPending = false;
+let sileroPreloadToken = 0; // same reasoning as noisePreloadToken above
 // "Decision interval" (Audio devices section) - how many samples make up
 // one chunk for this session, read once from els.triggerIntervalSelect in
 // ensureEngine (same fixed-for-the-session treatment as speakerModeToggle),
@@ -581,26 +587,44 @@ navigator.mediaDevices.addEventListener('devicechange', () => {
   });
 });
 
-// ── Model preload ─────────────────────────────────────────────────────────
-// Fetches every model file on page load purely to warm the browser's HTTP
-// cache, so that when the user presses Start, worker-engine.js's and
-// denoiser-worker.js's own ort.InferenceSession.create() calls (which fetch
-// these same URLs) resolve from cache instead of hitting the network -
-// that's what was making the first Start after opening the page slow,
-// especially for the ~50MB denoiser. The Start button stays disabled (see
-// its `disabled` attribute in index.html) until this finishes.
+// ── Default-configuration preload ───────────────────────────────────────────
+// Fetches every asset the DEFAULT configuration actually needs on page load
+// purely to warm the browser's HTTP cache, so that when the user presses
+// Start, worker-engine.js's/denoiser-worker.js's own fetches of these same
+// URLs resolve from cache instead of hitting the network - that's what was
+// making the first Start after opening the page slow, especially for the
+// ~50MB denoiser. The Start button stays disabled (see its `disabled`
+// attribute in index.html) until this finishes. Deliberately NOT exhaustive
+// - anything only needed for a non-default choice (Silero VAD, a recorded
+// Noise color) is preloaded lazily instead, gated the same way, only once
+// that choice is actually made - see preloadSileroIfNeeded/
+// preloadNoiseIfNeeded below for why (mainly: Silero's onnxruntime-web+wasm
+// alone is ~11MB, not worth every visitor paying for before ever asking).
 // DENOISER_MODEL_PATHS' values are written relative to docs/js/ (that's
 // where denoiser-worker.js itself resolves them from) - fetch() here
 // resolves relative to the page (docs/) instead, hence the '../' -> './'
 // swap. Deriving this from DENOISER_MODEL_PATHS.int8 instead of
 // hardcoding the filename is what's needed for this to stay in sync
 // automatically whenever that mapping changes (this list previously drifted
-// out of sync with it, silently preloading the wrong model file).
-const MODEL_URLS = ['./vendor/ten-vad/ten_vad.wasm', DENOISER_MODEL_PATHS.int8.replace(/^\.\.\//, './')];
+// out of sync with it, silently preloading the wrong model file). fbdedm
+// (the dropdown's other real option) shares that exact same model file (see
+// denoiser-models.js) - just an extra JS pre-processing step, no separate
+// model - so there's nothing more to preload for it either.
+// PREFILLED_MEMORY_PATH/DEBUG_PREFILLED_MEMORY_PATH (debug.html only - see
+// their own declarations above) are included here rather than left to
+// loadPrefilledMemory()'s on-check fetch, since debug.html's whole point is
+// switching between them/toggling them on and off while testing - both are
+// small enough to just always have ready, unlike the Silero/recorded-noise
+// case above.
+const PRELOAD_URLS = [
+  './vendor/ten-vad/ten_vad.wasm',
+  DENOISER_MODEL_PATHS.int8.replace(/^\.\.\//, './'),
+  ...(DEBUG_MODE ? [PREFILLED_MEMORY_PATH, DEBUG_PREFILLED_MEMORY_PATH] : []),
+];
 
 async function preloadModels() {
-  const totalPerFile = new Array(MODEL_URLS.length).fill(0);
-  const loadedPerFile = new Array(MODEL_URLS.length).fill(0);
+  const totalPerFile = new Array(PRELOAD_URLS.length).fill(0);
+  const loadedPerFile = new Array(PRELOAD_URLS.length).fill(0);
 
   function updateProgressBar() {
     const total = totalPerFile.reduce((a, b) => a + b, 0);
@@ -612,7 +636,7 @@ async function preloadModels() {
 
   try {
     await Promise.all(
-      MODEL_URLS.map(async (url, i) => {
+      PRELOAD_URLS.map(async (url, i) => {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
         totalPerFile[i] = Number(response.headers.get('content-length')) || 0;
@@ -640,10 +664,10 @@ async function preloadModels() {
         }
       })
     );
-    if (!noisePreloadPending) { els.loadingMessage.hidden = true; els.loadingProgress.hidden = true; }
+    if (!noisePreloadPending && !sileroPreloadPending) { els.loadingMessage.hidden = true; els.loadingProgress.hidden = true; }
   } catch (e) {
-    els.loadingMessage.textContent = `Could not preload models: ${e.message}. You can still press ▶ to load them then.`;
-    if (!noisePreloadPending) els.loadingProgress.hidden = true;
+    els.loadingMessage.textContent = `Could not preload the default configuration: ${e.message}. You can still press ▶ to load it then.`;
+    if (!noisePreloadPending && !sileroPreloadPending) els.loadingProgress.hidden = true;
   } finally {
     modelsReady = true;
     refreshStartButtonsDisabled();
@@ -702,16 +726,90 @@ async function preloadNoiseIfNeeded() {
     }
     if (token !== noisePreloadToken) return; // superseded meanwhile - whichever call replaced this one owns noisePreloadPending/the loading UI now
     noisePreloadPending = false;
-    els.loadingMessage.hidden = true;
-    els.loadingProgress.hidden = true;
+    // Only hide if no sibling preload (model preload at page load, or a
+    // concurrent Silero download) still needs the loading UI shown - see
+    // preloadModels'/preloadSileroIfNeeded's own matching checks.
+    if (modelsReady && !sileroPreloadPending) { els.loadingMessage.hidden = true; els.loadingProgress.hidden = true; }
   } catch (e) {
     console.error(`[preloadNoiseIfNeeded] failed to preload ${entry.audioPath}`, e);
     if (token !== noisePreloadToken) return;
     noisePreloadPending = false;
     els.loadingMessage.textContent = `Could not preload the noise sound: ${e.message}. You can still press ▶ to load it then.`;
-    els.loadingProgress.hidden = true;
+    if (modelsReady && !sileroPreloadPending) els.loadingProgress.hidden = true;
   } finally {
     if (token === noisePreloadToken) refreshStartButtonsDisabled();
+  }
+}
+
+// Same idea as preloadNoiseIfNeeded above, but for the two "VAD" dropdowns
+// (Concealer's own "VAD" and Noise controls' own "VAD") - onnxruntime-web
+// + its wasm backend + silero_vad.onnx (~13MB total, see worker-engine.js's
+// needsSilero) are only fetched, and Start only gated, once either
+// dropdown is actually set to Silero; left at the default "TEN VAD" on
+// both, nothing here ever runs. Shares one gate (sileroPreloadPending)
+// across both dropdowns since worker-engine.js itself loads the whole
+// onnxruntime-web/model pair exactly once per session regardless of
+// whether one or both cfg.vadType/cfg.noiseVadType end up being 'silero'.
+const SILERO_PRELOAD_URLS = ['./vendor/ort.min.mjs', './vendor/ort-wasm-simd-threaded.mjs', './vendor/ort-wasm-simd-threaded.wasm', './models/silero_vad.onnx'];
+
+async function preloadSileroIfNeeded() {
+  const needed = els.vadTypeSelect.value === 'silero' || (els.noiseVadTypeSelect && els.noiseVadTypeSelect.value === 'silero');
+  const token = ++sileroPreloadToken;
+
+  if (!needed) {
+    sileroPreloadPending = false;
+    refreshStartButtonsDisabled();
+    return;
+  }
+
+  sileroPreloadPending = true;
+  refreshStartButtonsDisabled();
+  els.loadingMessage.textContent = 'Downloading Silero VAD…';
+  els.loadingMessage.hidden = false;
+  els.loadingProgress.hidden = false;
+  els.loadingProgressFill.style.width = '0%';
+
+  const totalPerFile = new Array(SILERO_PRELOAD_URLS.length).fill(0);
+  const loadedPerFile = new Array(SILERO_PRELOAD_URLS.length).fill(0);
+  function updateProgressBar() {
+    const total = totalPerFile.reduce((a, b) => a + b, 0);
+    if (total <= 0 || token !== sileroPreloadToken) return;
+    const loaded = loadedPerFile.reduce((a, b) => a + b, 0);
+    els.loadingProgressFill.style.width = `${Math.min(100, (loaded / total) * 100)}%`;
+  }
+
+  try {
+    await Promise.all(
+      SILERO_PRELOAD_URLS.map(async (url, i) => {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+        totalPerFile[i] = Number(response.headers.get('content-length')) || 0;
+        if (!response.body) {
+          await response.arrayBuffer();
+          loadedPerFile[i] = totalPerFile[i];
+          updateProgressBar();
+          return;
+        }
+        const reader = response.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          loadedPerFile[i] += value.length;
+          updateProgressBar();
+        }
+      })
+    );
+    if (token !== sileroPreloadToken) return; // superseded meanwhile - whichever call replaced this one owns sileroPreloadPending/the loading UI now
+    sileroPreloadPending = false;
+    if (modelsReady && !noisePreloadPending) { els.loadingMessage.hidden = true; els.loadingProgress.hidden = true; }
+  } catch (e) {
+    console.error('[preloadSileroIfNeeded] failed to preload Silero VAD', e);
+    if (token !== sileroPreloadToken) return;
+    sileroPreloadPending = false;
+    els.loadingMessage.textContent = `Could not preload Silero VAD: ${e.message}. You can still press ▶ to load it then.`;
+    if (modelsReady && !noisePreloadPending) els.loadingProgress.hidden = true;
+  } finally {
+    if (token === sileroPreloadToken) refreshStartButtonsDisabled();
   }
 }
 
@@ -1335,13 +1433,14 @@ function pause() {
   updateStartStopUI();
 }
 
-// Combines modelsReady and noisePreloadPending (see their own declarations
-// above) into the two Start buttons' disabled state. Only called from idle
-// paths (preloadModels()'s finally, updateStartStopUI's !running branch,
-// preloadNoiseIfNeeded below) - once running, updateStartStopUI's own per-
-// source pause/resume/switch logic governs disabled instead.
+// Combines modelsReady, noisePreloadPending, and sileroPreloadPending (see
+// their own declarations above) into the two Start buttons' disabled
+// state. Only called from idle paths (preloadModels()'s finally,
+// updateStartStopUI's !running branch, preloadNoiseIfNeeded/
+// preloadSileroIfNeeded below) - once running, updateStartStopUI's own
+// per-source pause/resume/switch logic governs disabled instead.
 function refreshStartButtonsDisabled() {
-  const disabled = !modelsReady || noisePreloadPending;
+  const disabled = !modelsReady || noisePreloadPending || sileroPreloadPending;
   els.startStopBtn.disabled = disabled;
   if (DEBUG_MODE && els.debugStartStopBtn) els.debugStartStopBtn.disabled = disabled;
 }
@@ -2462,6 +2561,18 @@ els.noiseTypeSelect.addEventListener('change', () => {
   if (!running) preloadNoiseIfNeeded(); // idle only - a running session's worker loads its own copy lazily/non-blockingly instead, see that function's own header
 });
 
+// Neither dropdown live-switches mid-session (both disabled while running -
+// see setControlsEnabled), so unlike noiseTypeSelect above there's no
+// worker.postMessage branch here, purely the preload gate.
+els.vadTypeSelect.addEventListener('change', () => {
+  if (!running) preloadSileroIfNeeded();
+});
+if (els.noiseVadTypeSelect) {
+  els.noiseVadTypeSelect.addEventListener('change', () => {
+    if (!running) preloadSileroIfNeeded();
+  });
+}
+
 els.concLevel.addEventListener('input', () => {
   const mult = dbToMultiplier(els.concLevel.value);
   els.concLevelValue.textContent = `${parseFloat(els.concLevel.value) >= 0 ? '+' : ''}${els.concLevel.value} dB`;
@@ -2633,3 +2744,4 @@ populateDevices().catch((e) => {
 });
 preloadModels();
 preloadNoiseIfNeeded(); // no-op unless Noise starts checked (e.g. a future saved-settings restore) - see that function's own header
+preloadSileroIfNeeded(); // no-op unless a VAD dropdown starts on Silero (same reasoning) - see that function's own header
