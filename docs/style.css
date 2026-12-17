@@ -18,6 +18,12 @@ body {
 @media (prefers-color-scheme: dark) {
   body { background: #16171a; color: #e9e9ec; }
   .panel, .status-panel { background: #202226 !important; border-color: #33353a !important; }
+  /* Simple view's .panel-row (see style.css's own .simple-view rules) is
+     its own card only in that view - not a .panel/.status-panel above, so
+     it needs its own dark background here too, plus a darker divider
+     between "Concealing likelihood" and "Concealer level" to match. */
+  body.simple-view .panel-row { background: #202226 !important; border-color: #33353a !important; }
+  body.simple-view .concealer-level-panel { border-left-color: #3a3d44 !important; }
   select, input[type="range"] { background: #2a2c31; color: inherit; }
   .viz-status-dot { background: #40434a; }
   .viz-dot-neutral { background: #40434a; }
