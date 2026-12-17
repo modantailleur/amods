@@ -248,6 +248,13 @@ export class GranSpeechMask {
     // debug.html, same as the bed strategy defaults above. Live-tunable via
     // worker-engine.js's 'setConcealerSeriesStartEnabled'.
     this.seriesStartEnabled = config.concealer_series_start_enabled ?? true;
+    // "Level smoothing" checkbox (debug.html only) - see getConcealer's own
+    // liveMeanSq comment for the full picture. Off by default: unchecked
+    // matches a pick's level against only the most recent ~300ms of
+    // pendingVoice; checked restores averaging across the whole ~1800ms of
+    // chunked/gated history. Live-tunable via worker-engine.js's
+    // 'setConcealerLevelSmoothingEnabled'.
+    this.levelSmoothingEnabled = config.concealer_level_smoothing_enabled ?? false;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
@@ -998,7 +1005,16 @@ export class GranSpeechMask {
     // with dozens of eligible entries, that's dozens of redundant passes
     // over the same buffer every single concealing event, which is what
     // caused real audible lag.
-    const liveMeanSq = liveGatedMeanSquare(pv, this.sr, outLen);
+    // "Level smoothing" checkbox (debug.html only, this.levelSmoothingEnabled) -
+    // checked averages liveGatedMeanSquare's chunked/gated RMS across the
+    // whole ~1800ms of pendingVoice, same as always; unchecked hands it only
+    // the most recent outLen (~300ms) instead, so a pick's level matches the
+    // speech that's actually audible RIGHT NOW rather than being dragged down
+    // by quieter/silent audio from before a pause - at the cost of a less
+    // stable level once speech has been continuously playing for a while
+    // (see the real-pipeline onset figures from the session that added this).
+    const liveWindow = this.levelSmoothingEnabled ? pv : pv.slice(Math.max(0, pv.length - outLen));
+    const liveMeanSq = liveGatedMeanSquare(liveWindow, this.sr, outLen);
     let primaryVoiceName = '';
     for (let p = 0; p < picks.length; p++) {
       const { idx, weight } = picks[p];

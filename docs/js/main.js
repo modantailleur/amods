@@ -129,6 +129,7 @@ const els = {
   concealerBlurPhaseRandom: document.getElementById('concealer-blur-phase-random'),
   concealerBlurPhaseRandomValue: document.getElementById('concealer-blur-phase-random-value'),
   concealerSeriesStartToggle: document.getElementById('concealer-series-start-toggle'),
+  concealerLevelSmoothingToggle: document.getElementById('concealer-level-smoothing-toggle'),
   prefillMemoryToggle: document.getElementById('prefill-memory-toggle'),
   prefillDebugVoiceToggle: document.getElementById('prefill-debug-voice-toggle'),
   concealerEnabledToggle: document.getElementById('concealer-enabled-toggle'),
@@ -1195,6 +1196,15 @@ async function ensureEngine() {
       // like concealerRankDecay above. On by default - settled on after
       // tuning this via debug.html, same as the bed strategy defaults above.
       concealerSeriesStartEnabled: els.concealerSeriesStartToggle ? els.concealerSeriesStartToggle.checked : true,
+      // "Level smoothing" checkbox (debug.html only - see
+      // granspeechmask.js's levelSmoothingEnabled/getConcealer) - null-safe
+      // like concealerRankDecay above. Off by default: unchecked uses only
+      // the most recent ~300ms of pendingVoice to decide a concealer clip's
+      // playback level (checked restores the pre-existing ~1800ms chunked/
+      // gated average) - settled on after comparing the two via the
+      // real-pipeline onset figures (300ms window measured consistently
+      // lower cost than the old 1800ms average at every onset tested).
+      concealerLevelSmoothingEnabled: els.concealerLevelSmoothingToggle ? els.concealerLevelSmoothingToggle.checked : false,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.
@@ -2627,6 +2637,19 @@ if (DEBUG_MODE && els.concealerSeriesStartToggle) {
   els.concealerSeriesStartToggle.addEventListener('change', () => {
     if (worker && running) {
       worker.postMessage({ type: 'setConcealerSeriesStartEnabled', value: els.concealerSeriesStartToggle.checked });
+    }
+  });
+}
+
+// "Level smoothing" checkbox - debug.html only (see granspeechmask.js's
+// levelSmoothingEnabled/getConcealer). Off by default - unchecked uses only
+// the most recent ~300ms of pendingVoice to pick a concealer clip's
+// playback level; checked restores the pre-existing ~1800ms chunked/gated
+// average.
+if (DEBUG_MODE && els.concealerLevelSmoothingToggle) {
+  els.concealerLevelSmoothingToggle.addEventListener('change', () => {
+    if (worker && running) {
+      worker.postMessage({ type: 'setConcealerLevelSmoothingEnabled', value: els.concealerLevelSmoothingToggle.checked });
     }
   });
 }
