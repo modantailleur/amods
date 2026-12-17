@@ -243,7 +243,7 @@ async function init(cfg, initialMemoryBuffer) {
     concealer_blur_kernel_bins: cfg.concealerBlurKernelBins ?? 6,
     concealer_blur_phase_random: cfg.concealerBlurPhaseRandom ?? 0,
     // "Peak-first alignment" checkbox (debug.html only -
-    // see granspeechmask.js's getConcealer) - live-
+    // see granspeechmask.js's pendingSeriesStart/getConcealer) - live-
     // tunable via 'setConcealerSeriesStartEnabled' below. On by default -
     // settled on after tuning this via debug.html, same as the bed
     // strategy defaults above.
@@ -744,7 +744,7 @@ self.onmessage = (event) => {
       break;
     case 'setConcealerSeriesStartEnabled':
       // "Peak-first alignment" checkbox (debug.html only -
-      // see granspeechmask.js's getConcealer) - read
+      // see granspeechmask.js's pendingSeriesStart/getConcealer) - read
       // live inside getConcealer() the next time a series actually starts,
       // same reasoning as the setters above.
       if (concealer) concealer.seriesStartEnabled = msg.value;
@@ -898,12 +898,11 @@ self.onmessage = (event) => {
       // debug.html's click handler, never by index.html, but harmless
       // either way: a stale/out-of-range index (e.g. the entry got evicted
       // between the click and this message arriving) just finds nothing and
-      // silently does nothing. msg.seriesStart (mirroring the real
-      // "Peak-first alignment" checkbox's current state - see main.js's
-      // click handler) previews the entry's rotated seriesStartClip
-      // instead - falls back to the normal clip if missing, same as
-      // getConcealer's own useSeriesStart fallback, for entries loaded via
-      // 'loadMemory' from before this feature existed.
+      // silently does nothing. msg.seriesStart (from the queue's own
+      // "Peak-first preview" checkbox) previews the entry's
+      // rotated seriesStartClip instead - falls back to the normal clip if
+      // missing, same as getConcealer's own useSeriesStart fallback, for
+      // entries loaded via 'loadMemory' from before this feature existed.
       const entry = concealer && concealer.memory[msg.index];
       if (entry) {
         const source = msg.seriesStart && entry.seriesStartClip ? entry.seriesStartClip : entry.clip;

@@ -1260,6 +1260,15 @@ select {
   font-size: 0.8rem;
 }
 
+.viz-memory-preview-toggle {
+  float: right;
+  cursor: pointer;
+}
+
+.viz-memory-preview-toggle input {
+  vertical-align: middle;
+}
+
 .viz-flow {
   display: flex;
   align-items: center;

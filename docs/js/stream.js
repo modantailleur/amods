@@ -416,7 +416,7 @@ export class ConcealerStream {
     let concealerOnset = false;
     // True alongside concealerOnset, but only when that onset was also the
     // first concealer of a series AND the "Peak-first alignment" checkbox
-    // is on (see granspeechmask.js's getConcealer) - the
+    // is on (see granspeechmask.js's pendingSeriesStart/getConcealer) - the
     // spectrogram's green marker is meant to call out a pick where the
     // rotation treatment actually applied, not every series boundary
     // regardless of the checkbox.

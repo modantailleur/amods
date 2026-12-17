@@ -19,13 +19,13 @@ import { applyConcealingNoise, spectralBlurConcealer } from './concealer-noise.j
 import { applyKWeighting } from './k-weighting.js';
 import { findMaxEnergyIndex, rotateToIndex } from './series-start.js';
 
-// "Peak-first alignment" (see getConcealer's own useSeriesStart comment) -
-// the fixed fade-in length used ONLY for that alternate clip, deliberately
-// NOT tied to fadeDuration/"Concealing smoothness" (a long smoothness-
-// controlled fade-in would undercut the whole point of moving the clip's
-// peak energy to sample 0), and the total width of the click-removing
-// crossfade at the rotation's own internal seam (see series-start.js's
-// rotateToIndex).
+// "First concealer of series" (see getConcealer's own pendingSeriesStart
+// comment) - the fixed fade-in length used ONLY for that alternate clip,
+// deliberately NOT tied to fadeDuration/"Concealing smoothness" (a long
+// smoothness-controlled fade-in would undercut the whole point of moving
+// the clip's peak energy to sample 0), and the total width of the
+// click-removing crossfade at the rotation's own internal seam (see
+// series-start.js's rotateToIndex).
 const SERIES_START_FADE_IN_MS = 10;
 const SERIES_START_JUNCTION_FADE_MS = 10;
 
@@ -242,12 +242,11 @@ export class GranSpeechMask {
     this.blurLevel = config.concealer_blur_level ?? 0.7;
     this.blurKernelBins = config.concealer_blur_kernel_bins ?? 6;
     this.blurPhaseRandom = config.concealer_blur_phase_random ?? 0;
-    // "Peak-first alignment" checkbox (debug.html only) - when on, every
-    // pick uses its rotated seriesStartClip/seriesStartFeat instead of the
-    // normal clip/feat (see getConcealer's own useSeriesStart comment). On
-    // by default - settled on after tuning this via debug.html, same as
-    // the bed strategy defaults above. Live-tunable via worker-engine.js's
-    // 'setConcealerSeriesStartEnabled'.
+    // "Peak-first alignment" checkbox (debug.html only) -
+    // see getConcealer's own pendingSeriesStart comment for the full
+    // picture. On by default - settled on after tuning this via
+    // debug.html, same as the bed strategy defaults above. Live-tunable via
+    // worker-engine.js's 'setConcealerSeriesStartEnabled'.
     this.seriesStartEnabled = config.concealer_series_start_enabled ?? true;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
@@ -262,6 +261,14 @@ export class GranSpeechMask {
     this.stopProcessing = false;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    // True exactly while the NEXT successful getConcealer pick would be the
+    // first one since the last real silence - see refresh() below (real
+    // silence is the only thing that sets this back to true) and
+    // getConcealer (which consumes/clears it the moment it's used). Stays
+    // true here and in refresh()/releaseMemory() regardless of
+    // seriesStartEnabled, so the series boundary itself is always tracked
+    // correctly even while the feature is toggled off.
+    this.pendingSeriesStart = true;
     // JS-port-only divergence from upstream amods (see the .py's own
     // new_voice_since_feed, which instead requires pendingVoiceMaxDuration
     // worth of CUMULATIVE voice-active audio - possibly spread across
@@ -377,6 +384,7 @@ export class GranSpeechMask {
     this.stopProcessing = false;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    this.pendingSeriesStart = true;
     this.pendingSpeechActive = false;
     this.pendingSpeechSamples = 0;
     this.freshOnsetDuringFeed = false;
@@ -509,6 +517,10 @@ export class GranSpeechMask {
     if (this.freshOnsetDuringFeed) this.freshOnsetSamples += x.length;
     this.curConcealing = false;
     this.concealingCountdown = 0;
+    // Real silence breaks the series - the next successful pick after this
+    // is "first of series" again (see this.pendingSeriesStart's own
+    // constructor comment).
+    this.pendingSeriesStart = true;
   }
 
   /**
@@ -612,7 +624,7 @@ export class GranSpeechMask {
       const base = Math.floor(y.length / n);
       const remainder = y.length % n;
       const fadeSize = Math.max(Math.trunc(this.sr * this.fadeDuration), Math.trunc(this.sr / 100)); // min 10ms
-      // "Peak-first alignment" alternate clip - computed unconditionally
+      // "First concealer of series" clip - computed unconditionally
       // (regardless of seriesStartEnabled) so flipping that checkbox on
       // mid-session takes effect immediately against whatever's already in
       // memory, rather than only against clips fed afterward.
@@ -902,13 +914,19 @@ export class GranSpeechMask {
     const shouldConceal = !this.curConcealing && this.memory.length >= this.minMemoryToConceal;
     if (!shouldConceal) return { audio: null, voiceName: '', seriesStart: false };
 
-    // "Peak-first alignment" checkbox - when on, EVERY pick uses its
-    // rotated seriesStartClip/seriesStartFeat (see _feedMemory, which
-    // computes that alternate representation for every stored entry
-    // unconditionally) rather than just the first concealer after a
-    // silence. useSeriesStart is also reported back to the caller (see
-    // this function's own return below) for the spectrogram's marker.
-    const useSeriesStart = this.seriesStartEnabled;
+    // "First concealer of series" (see this.pendingSeriesStart's own
+    // constructor comment) - true only for THIS pick, consumed right here
+    // so later picks chained within the same speech run (curConcealing
+    // resetting via countdown while voice stays active, see update()) go
+    // back to every entry's normal clip/feat. useSeriesStart is also
+    // reported back to the caller (see this function's own return below)
+    // for the spectrogram's series-start marker - it's gated on
+    // seriesStartEnabled too, since the marker should only call out a pick
+    // where the rotation treatment actually applied, not every series
+    // boundary regardless of the checkbox.
+    const isSeriesStart = this.pendingSeriesStart;
+    const useSeriesStart = this.seriesStartEnabled && isSeriesStart;
+    this.pendingSeriesStart = false;
 
     this.curConcealing = true;
     this._healthConcealCount += 1;

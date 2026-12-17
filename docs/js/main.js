@@ -188,6 +188,7 @@ const els = {
   vizCandidates: document.getElementById('viz-candidates'),
   vizMemoryDots: document.getElementById('viz-memory-dots'),
   vizMemoryCount: document.getElementById('viz-memory-count'),
+  vizMemorySeriesStartToggle: document.getElementById('viz-memory-series-start-toggle'),
   levelMeterSourceFill: document.getElementById('level-meter-source-fill'),
   levelMeterConcealerFill: document.getElementById('level-meter-concealer-fill'),
   levelMeterDiffFill: document.getElementById('level-meter-diff-fill'),
@@ -1190,7 +1191,7 @@ async function ensureEngine() {
       concealerBlurKernelBins: els.concealerBlurKernelBins ? parseFloat(els.concealerBlurKernelBins.value) : 6,
       concealerBlurPhaseRandom: els.concealerBlurPhaseRandom ? parseFloat(els.concealerBlurPhaseRandom.value) : 0,
       // "Peak-first alignment" checkbox (debug.html only - see
-      // granspeechmask.js's getConcealer) - null-safe
+      // granspeechmask.js's pendingSeriesStart/getConcealer) - null-safe
       // like concealerRankDecay above. On by default - settled on after
       // tuning this via debug.html, same as the bed strategy defaults above.
       concealerSeriesStartEnabled: els.concealerSeriesStartToggle ? els.concealerSeriesStartToggle.checked : true,
@@ -1897,11 +1898,7 @@ if (DEBUG_MODE && els.vizMemoryDots) {
   els.vizMemoryDots.addEventListener('click', (event) => {
     const dot = event.target.closest('[data-mem-index]');
     if (!dot || !worker) return;
-    // Previewing a dot just mirrors the real "Peak-first alignment"
-    // checkbox now (the standalone "Peak-first preview" toggle was removed
-    // - every concealer pick already uses this same representation when
-    // enabled, so a separate preview mode had nothing left to show).
-    const seriesStart = Boolean(els.concealerSeriesStartToggle && els.concealerSeriesStartToggle.checked);
+    const seriesStart = Boolean(els.vizMemorySeriesStartToggle && els.vizMemorySeriesStartToggle.checked);
     worker.postMessage({ type: 'debugPlayMemoryClip', index: Number(dot.dataset.memIndex), seriesStart });
   });
 }
@@ -2623,7 +2620,7 @@ if (DEBUG_MODE && els.concealerBlurPhaseRandom) {
 }
 
 // "Peak-first alignment" checkbox - debug.html only (see
-// granspeechmask.js's getConcealer). Off by default -
+// granspeechmask.js's pendingSeriesStart/getConcealer). Off by default -
 // an explicit opt-in A/B toggle to test its effect on perceived masking
 // latency, not a tuned production default like the controls above.
 if (DEBUG_MODE && els.concealerSeriesStartToggle) {
