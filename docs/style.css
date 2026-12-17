@@ -23,7 +23,7 @@ body {
   .viz-dot-neutral { background: #40434a; }
   .toggle-slider { background: #40434a; }
   .expert-view-toggle-pill { border-color: #40434a; color: #9aa1ab; }
-  #debug-start-stop-btn, #debug-stop-btn { background: #26282d; border-color: #3a3d44; color: #9aa1ab; }
+  #debug-start-stop-btn, #debug-stop-btn, .clear-logs-btn { background: #26282d; border-color: #3a3d44; color: #9aa1ab; }
   .echo-calibration-card { background: #1b2436 !important; border-color: #2d3e5c !important; }
   .echo-calibration-text { color: #9db8ec; }
 }
@@ -894,6 +894,56 @@ select {
 }
 
 #ping-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Side by side at the bottom of .status-panel - margin-top separates the
+   pair from the status text above, same as .download-logs-btn's own used
+   to on its own. */
+.log-buttons-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* Same outlined-blue look as #ping-btn above, not a filled/primary button -
+   this is an auxiliary export, not a transport control. flex:1 (not the
+   width:100% it used to be, back when it was the row's only button)
+   shares the row evenly with .clear-logs-btn beside it. */
+.download-logs-btn {
+  flex: 1;
+  padding: 6px 12px;
+  border: 1px solid #2f6fed;
+  border-radius: 6px;
+  background: transparent;
+  color: #2f6fed;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.download-logs-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Muted gray outline, not blue like .download-logs-btn beside it - this
+   one deletes data with no undo (see main.js's clearSessionLog), so it
+   deliberately doesn't read as "the same kind of action" at a glance. Same
+   neutral tone as #debug-start-stop-btn/#debug-stop-btn for the same
+   "secondary/utility control" reason. */
+.clear-logs-btn {
+  flex: 1;
+  padding: 6px 12px;
+  border: 1px solid #cbd0d8;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #6b7280;
+  cursor: pointer;
+  font-size: 0.85rem;
+}
+
+.clear-logs-btn:disabled {
   opacity: 0.5;
   cursor: default;
 }

@@ -344,6 +344,13 @@ p / m — concealing likelihood ±0.1">ⓘ</span></h1>
     <div class="row"><span>Progress:</span><span id="progress">—</span></div>
     <div class="row"><span>Latency:</span><span id="latency">—</span></div>
     <p id="status" class="status-text">Idle — press ▶ to begin</p>
+    <!-- CSV of the Source/Concealer levels shown in the meter above (one
+         row/second, plus start/pause/resume/stop rows - see main.js's
+         sessionLog) - disabled until there's at least one row to give. -->
+    <div class="log-buttons-row">
+      <button id="download-logs-btn" type="button" class="download-logs-btn" disabled>Download logs</button>
+      <button id="clear-logs-btn" type="button" class="clear-logs-btn" disabled>Clear logs</button>
+    </div>
   </section>
 
   <!-- Debug-only concealer visualization. main.js only updates this when

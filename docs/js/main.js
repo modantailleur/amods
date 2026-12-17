@@ -163,6 +163,8 @@ const els = {
   debugStatus: document.getElementById('debug-status'),
   debugProgress: document.getElementById('debug-progress'),
   debugProgressFill: document.getElementById('debug-progress-fill'),
+  downloadLogsBtn: document.getElementById('download-logs-btn'),
+  clearLogsBtn: document.getElementById('clear-logs-btn'),
   listenOriginalToggle: document.getElementById('listen-original-toggle'),
   listenConcealerToggle: document.getElementById('listen-concealer-toggle'),
   listenNoiseToggle: document.getElementById('listen-noise-toggle'),
@@ -241,6 +243,68 @@ let denoiserWorker = null; // separate Worker/thread for denoiser inference - se
 let running = false; // a session (mic or debug replay) exists - true whether it's actively playing OR paused; only stop() clears it
 let paused = false; // the existing session's AudioContext is suspended (see pause() and play()'s resume branch) - the worker/concealer/memory queue stay fully alive and untouched, only real-time chunk delivery halts
 let activeSource = null; // 'mic' | 'debug' | null (idle) - which source currently feeds the one shared engine; see connectSource()
+// "Download logs" (debug.html only - index.html has no live level meter to
+// log, just the Concealer level fader's own fixed gain setting) - a
+// rolling history of Source/Concealer dB samples kept in localStorage
+// (key SESSION_LOG_STORAGE_KEY below) so it survives a page refresh,
+// across as many separate play-throughs as fit under the byte cap -
+// "started"/"paused"/"resumed"/"stopped" rows mark where one run ends and
+// the next begins within that one rolling CSV. Persisted synchronously on
+// every push (see pushSessionLogRow) rather than batched: even at the full
+// byte cap, JSON.stringify-ing and writing a few MB once a second is a
+// few ms on a background setInterval, nowhere near enough to disturb the
+// real-time audio path (which runs on its own Worker/AudioWorklet thread
+// regardless).
+//
+// ~43 bytes for a typical per-second row as it's actually PERSISTED (see
+// persistSessionLog below - a compact 4-element array, not an object with
+// its field names repeated every row: `["2026-...Z",-45.7,-50.5,""]`, not
+// `{"timestamp":"2026-...Z","sourceDb":-45.7,...}`, roughly half the
+// size) - used only to turn the byte cap below into a cheap row-count cap
+// (checking .length on every push, rather than re-serializing the whole
+// array just to measure it); event rows are rare (4 per play-through) and
+// negligible against the rest, so this approximation stays close enough
+// for a soft cap like this.
+const SESSION_LOG_AVG_ROW_BYTES = 43;
+// ~24h of continuous 1-sample/second logging - comfortably inside every
+// major browser's localStorage quota (5-10MB/origin), so this is nowhere
+// close to "overloading the cache" even once full. Oldest rows drop first
+// once the cap is reached (see pushSessionLogRow) - a rolling day of
+// history, not a hard stop.
+const SESSION_LOG_BYTE_LIMIT = 3 * 1024 * 1024; // 3 MiB =~ 24h @ 1 row/s
+const SESSION_LOG_MAX_ROWS = Math.floor(SESSION_LOG_BYTE_LIMIT / SESSION_LOG_AVG_ROW_BYTES);
+const SESSION_LOG_STORAGE_KEY = 'amods.sessionLog';
+
+// Stored as compact [timestamp, sourceDb, concealerDb, event] arrays, not
+// {timestamp, sourceDb, concealerDb, event} objects - see
+// SESSION_LOG_AVG_ROW_BYTES above for why. The rest of the code (push/
+// download) works with the named-field object shape; only the localStorage
+// boundary itself needs to care about the compact encoding.
+function loadSessionLog() {
+  try {
+    const raw = localStorage.getItem(SESSION_LOG_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(([timestamp, sourceDb, concealerDb, event]) => ({ timestamp, sourceDb, concealerDb, event }));
+  } catch {
+    return []; // corrupted/absent/blocked (e.g. private browsing) - start clean rather than throw
+  }
+}
+
+function persistSessionLog() {
+  try {
+    const compact = sessionLog.map((row) => [row.timestamp, row.sourceDb, row.concealerDb, row.event]);
+    localStorage.setItem(SESSION_LOG_STORAGE_KEY, JSON.stringify(compact));
+  } catch (e) {
+    console.warn('Could not persist session log to localStorage:', e);
+  }
+}
+
+let sessionLog = loadSessionLog();
+updateLogButtonsDisabled(); // may already hold rows restored from a previous page load
+let sessionLogTimer = null;
+let lastSourceDb = null;
+let lastConcealerDb = null;
 // modelsReady flips once preloadModels() finishes (success or failure - see
 // its own catch, which still allows starting so the worker can retry) -
 // combined with noisePreloadPending below (see preloadNoiseIfNeeded) by
@@ -1357,11 +1421,15 @@ async function play(newSource) {
       running = true;
       paused = false;
       setControlsEnabled(false);
+      pushSessionLogRow('started'); // appends to the rolling log, not a fresh one - see its own declaration above
+      startSessionLogSampling();
       await connectSource(newSource);
     } else {
       if (paused) {
         audioContext.resume();
         paused = false;
+        pushSessionLogRow('resumed');
+        startSessionLogSampling();
       }
       if (activeSource !== newSource) await connectSource(newSource);
     }
@@ -1378,6 +1446,11 @@ async function play(newSource) {
 // side or "just" the debug side - stopping resets both at once.
 function stop() {
   setAllTransportButtonsDisabled(true);
+  stopSessionLogSampling();
+  // stop() only ever runs while running is true (both Stop buttons guard
+  // on it before calling this) - no need to check the log has anything in
+  // it first, unlike back when it reset to empty on every Start.
+  pushSessionLogRow('stopped');
   if (debugElapsedTimer) {
     clearInterval(debugElapsedTimer);
     debugElapsedTimer = null;
@@ -1452,6 +1525,8 @@ function pause() {
   if (!running || paused || !audioContext) return;
   audioContext.suspend();
   paused = true;
+  stopSessionLogSampling();
+  pushSessionLogRow('paused');
   els.status.textContent = 'Paused';
   updateStartStopUI();
 }
@@ -1889,6 +1964,8 @@ function dbToMeterPct(db) {
 }
 function updateLevelMeters(sourceDb, concealerDb) {
   if (typeof sourceDb !== 'number' || typeof concealerDb !== 'number') return;
+  lastSourceDb = sourceDb;
+  lastConcealerDb = concealerDb;
   if (els.levelMeterSourceFill) els.levelMeterSourceFill.style.height = `${dbToMeterPct(sourceDb)}%`;
   if (els.levelMeterConcealerFill) els.levelMeterConcealerFill.style.height = `${dbToMeterPct(concealerDb)}%`;
 
@@ -1912,6 +1989,85 @@ function updateLevelMeters(sourceDb, concealerDb) {
     }
   }
 }
+
+// Shared by both buttons - there's nothing to download OR clear once the
+// log is empty, so they're always enabled/disabled together.
+function updateLogButtonsDisabled() {
+  const empty = sessionLog.length === 0;
+  if (els.downloadLogsBtn) els.downloadLogsBtn.disabled = empty;
+  if (els.clearLogsBtn) els.clearLogsBtn.disabled = empty;
+}
+
+// One CSV row: an ISO timestamp (explicit, unambiguous even across a
+// download opened much later), the latest known Source/Concealer dB
+// readings (blank if none have arrived yet - e.g. a "started" row logged
+// before the first 'levelFrame'), and an event name for lifecycle rows
+// ('' for the plain once-a-second samples in between).
+function pushSessionLogRow(event) {
+  sessionLog.push({
+    timestamp: new Date().toISOString(),
+    sourceDb: lastSourceDb,
+    concealerDb: lastConcealerDb,
+    event: event || '',
+  });
+  while (sessionLog.length > SESSION_LOG_MAX_ROWS) sessionLog.shift(); // oldest rows first - see SESSION_LOG_BYTE_LIMIT's own comment
+  updateLogButtonsDisabled();
+  persistSessionLog();
+}
+
+function startSessionLogSampling() {
+  stopSessionLogSampling();
+  sessionLogTimer = setInterval(() => pushSessionLogRow(''), 1000);
+}
+
+// Also called on pause (no new levels worth sampling while frozen) and
+// stop/unload - setInterval otherwise keeps firing forever.
+function stopSessionLogSampling() {
+  if (sessionLogTimer) {
+    clearInterval(sessionLogTimer);
+    sessionLogTimer = null;
+  }
+}
+
+// No field here (ISO timestamp, a plain decimal, or one of the four fixed
+// event names below) can ever contain a comma, so plain unquoted CSV stays
+// valid while reading cleaner in a text editor than quoted fields would.
+function downloadSessionLog() {
+  if (sessionLog.length === 0) return;
+  const rows = sessionLog.map((row) => [
+    row.timestamp,
+    row.sourceDb === null ? '' : row.sourceDb.toFixed(1),
+    row.concealerDb === null ? '' : row.concealerDb.toFixed(1),
+    row.event,
+  ].join(','));
+  const csv = [`timestamp,source_db,concealer_db,event`, ...rows].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  // Timestamped by download time, not the oldest row's - the log is now a
+  // rolling multi-day history (see SESSION_LOG_BYTE_LIMIT), not one
+  // play-through's worth, so "when this file was produced" is the more
+  // useful name than "when its oldest surviving row happened to be".
+  a.download = `amods-session-log-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// Permanent, no undo - confirm first, same as any other one-click delete.
+// Only the stored log is affected: lastSourceDb/lastConcealerDb (and so
+// the live meter itself) are untouched, and a session already running
+// keeps sampling into the now-empty log right on its next tick.
+function clearSessionLog() {
+  if (sessionLog.length === 0) return;
+  if (!window.confirm('Clear the stored session log? This cannot be undone.')) return;
+  sessionLog = [];
+  updateLogButtonsDisabled();
+  persistSessionLog();
+}
+
+if (els.downloadLogsBtn) els.downloadLogsBtn.addEventListener('click', downloadSessionLog);
+if (els.clearLogsBtn) els.clearLogsBtn.addEventListener('click', clearSessionLog);
 
 function updateConcealerViz(debug) {
   // vizRtVad is NOT updated here anymore - it now reacts live to the
