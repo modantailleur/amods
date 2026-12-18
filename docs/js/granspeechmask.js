@@ -249,15 +249,17 @@ export class GranSpeechMask {
     // worker-engine.js's 'setConcealerSeriesStartEnabled'.
     this.seriesStartEnabled = config.concealer_series_start_enabled ?? true;
     // "Concealer level smoothing (s)" slider (debug.html only) - see
-    // getConcealer's own liveMeanSq comment for the full picture. 0 (off,
-    // the default) matches a pick's level against only the most recent
-    // ~300ms of pendingVoice, same as always; higher values smooth that
-    // fast target over time instead (an EMA with this many seconds' time
-    // constant), reducing pick-to-pick level variance without reintroducing
-    // the old ~1800ms chunked average's onset-undershoot bug - see
-    // getConcealer's own comment for why. Live-tunable via
+    // getConcealer's own liveMeanSq comment for the full picture. Defaults
+    // to 4.0s (the best cost/stability trade-off found by sweeping this
+    // time constant against the old ~1800ms chunked average and various
+    // shorter window lengths - see cost_vs_stability analysis): the fast
+    // ~300ms-window per-pick level gets smoothed through an EMA with this
+    // many seconds' time constant, reducing pick-to-pick level variance
+    // without reintroducing the old chunked average's onset-undershoot bug
+    // - see getConcealer's own comment for why. 0 disables smoothing
+    // entirely (the raw ~300ms level, unsmoothed). Live-tunable via
     // worker-engine.js's 'setConcealerLevelSmoothingTimeConstant'.
-    this.levelSmoothingTimeConstant = config.concealer_level_smoothing_time_constant ?? 0;
+    this.levelSmoothingTimeConstant = config.concealer_level_smoothing_time_constant ?? 4.0;
     // Internal EMA state (not user-facing, no config key) - levelEmaDb
     // starts null ("no reference yet"): getConcealer's own comment covers
     // why the very first pick of a session adopts its own level outright.

@@ -1199,11 +1199,10 @@ async function ensureEngine() {
       concealerSeriesStartEnabled: els.concealerSeriesStartToggle ? els.concealerSeriesStartToggle.checked : true,
       // "Concealer level smoothing (s)" slider (debug.html only - see
       // granspeechmask.js's levelSmoothingTimeConstant/getConcealer) - null-
-      // safe like concealerRankDecay above. 0 by default: the raw ~300ms
-      // per-pick level, unsmoothed; higher values run it through an EMA
-      // with this many seconds' time constant instead, trading reaction
-      // time for less pick-to-pick level variance.
-      concealerLevelSmoothingTimeConstant: els.concealerLevelSmoothing ? parseFloat(els.concealerLevelSmoothing.value) : 0,
+      // safe like concealerRankDecay above. Defaults to 4.0s (validated via
+      // the cost/stability sweep as the best overall trade-off) when the
+      // slider isn't present, i.e. on the production page.
+      concealerLevelSmoothingTimeConstant: els.concealerLevelSmoothing ? parseFloat(els.concealerLevelSmoothing.value) : 4.0,
       // Master on/off toggles next to the "Concealer"/"Noise" sur-titles
       // - see stream.js's own comment on concealerEnabled/noiseEnabled
       // for how these differ from the debug-only listen toggles.

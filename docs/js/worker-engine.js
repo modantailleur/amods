@@ -250,13 +250,12 @@ async function init(cfg, initialMemoryBuffer) {
     concealer_series_start_enabled: cfg.concealerSeriesStartEnabled ?? true,
     // "Concealer level smoothing (s)" slider (debug.html only - see
     // granspeechmask.js's levelSmoothingTimeConstant/getConcealer) - live-
-    // tunable via 'setConcealerLevelSmoothingTimeConstant' below. 0 (off,
-    // the default) uses only the most recent ~300ms of pendingVoice to
-    // decide a concealer clip's playback level, unsmoothed; higher values
-    // run that fast per-pick level through an EMA with this many seconds'
-    // time constant instead, trading some reaction time for less pick-to-
-    // pick level variance.
-    concealer_level_smoothing_time_constant: cfg.concealerLevelSmoothingTimeConstant ?? 0,
+    // tunable via 'setConcealerLevelSmoothingTimeConstant' below. Defaults
+    // to 4.0s (validated via the cost/stability sweep as the best overall
+    // trade-off), running the fast ~300ms per-pick level through an EMA
+    // with this many seconds' time constant instead of using it raw;
+    // trades some reaction time for a lot less pick-to-pick level variance.
+    concealer_level_smoothing_time_constant: cfg.concealerLevelSmoothingTimeConstant ?? 4.0,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
