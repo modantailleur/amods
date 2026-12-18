@@ -248,14 +248,15 @@ async function init(cfg, initialMemoryBuffer) {
     // settled on after tuning this via debug.html, same as the bed
     // strategy defaults above.
     concealer_series_start_enabled: cfg.concealerSeriesStartEnabled ?? true,
-    // "Level smoothing" checkbox (debug.html only - see granspeechmask.js's
-    // levelSmoothingEnabled/getConcealer) - live-tunable via
-    // 'setConcealerLevelSmoothingEnabled' below. Off by default: unchecked
-    // uses only the most recent ~300ms of pendingVoice to decide a
-    // concealer clip's playback level instead of the pre-existing ~1800ms
-    // chunked/gated average (checked) - settled on after comparing the two
-    // via the real-pipeline onset figures.
-    concealer_level_smoothing_enabled: cfg.concealerLevelSmoothingEnabled ?? false,
+    // "Concealer level smoothing (s)" slider (debug.html only - see
+    // granspeechmask.js's levelSmoothingTimeConstant/getConcealer) - live-
+    // tunable via 'setConcealerLevelSmoothingTimeConstant' below. 0 (off,
+    // the default) uses only the most recent ~300ms of pendingVoice to
+    // decide a concealer clip's playback level, unsmoothed; higher values
+    // run that fast per-pick level through an EMA with this many seconds'
+    // time constant instead, trading some reaction time for less pick-to-
+    // pick level variance.
+    concealer_level_smoothing_time_constant: cfg.concealerLevelSmoothingTimeConstant ?? 0,
     // concealing_noise (concealer-noise.js's per-clip blur/noiseShape) is
     // deliberately left unset here (defaults to 0 inside GranSpeechMask) -
     // that was a misreading of what "concealing noise" was meant to be; the
@@ -757,12 +758,12 @@ self.onmessage = (event) => {
       // same reasoning as the setters above.
       if (concealer) concealer.seriesStartEnabled = msg.value;
       break;
-    case 'setConcealerLevelSmoothingEnabled':
-      // "Level smoothing" checkbox (debug.html only - see
-      // granspeechmask.js's levelSmoothingEnabled/getConcealer) - read live
-      // inside getConcealer() the next time a pick happens, same reasoning
-      // as the setters above.
-      if (concealer) concealer.levelSmoothingEnabled = msg.value;
+    case 'setConcealerLevelSmoothingTimeConstant':
+      // "Concealer level smoothing (s)" slider (debug.html only - see
+      // granspeechmask.js's levelSmoothingTimeConstant/getConcealer) - read
+      // live inside getConcealer() the next time a pick happens, same
+      // reasoning as the setters above.
+      if (concealer) concealer.levelSmoothingTimeConstant = msg.value;
       break;
     case 'setConcealerEchoDecay':
       // "Echo decay" slider (debug.html only, 0-0.95 - see concealer-

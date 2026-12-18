@@ -248,13 +248,21 @@ export class GranSpeechMask {
     // debug.html, same as the bed strategy defaults above. Live-tunable via
     // worker-engine.js's 'setConcealerSeriesStartEnabled'.
     this.seriesStartEnabled = config.concealer_series_start_enabled ?? true;
-    // "Level smoothing" checkbox (debug.html only) - see getConcealer's own
-    // liveMeanSq comment for the full picture. Off by default: unchecked
-    // matches a pick's level against only the most recent ~300ms of
-    // pendingVoice; checked restores averaging across the whole ~1800ms of
-    // chunked/gated history. Live-tunable via worker-engine.js's
-    // 'setConcealerLevelSmoothingEnabled'.
-    this.levelSmoothingEnabled = config.concealer_level_smoothing_enabled ?? false;
+    // "Concealer level smoothing (s)" slider (debug.html only) - see
+    // getConcealer's own liveMeanSq comment for the full picture. 0 (off,
+    // the default) matches a pick's level against only the most recent
+    // ~300ms of pendingVoice, same as always; higher values smooth that
+    // fast target over time instead (an EMA with this many seconds' time
+    // constant), reducing pick-to-pick level variance without reintroducing
+    // the old ~1800ms chunked average's onset-undershoot bug - see
+    // getConcealer's own comment for why. Live-tunable via
+    // worker-engine.js's 'setConcealerLevelSmoothingTimeConstant'.
+    this.levelSmoothingTimeConstant = config.concealer_level_smoothing_time_constant ?? 0;
+    // Internal EMA state (not user-facing, no config key) - levelEmaDb
+    // starts null ("no reference yet"): getConcealer's own comment covers
+    // why the very first pick of a session adopts its own level outright.
+    this._levelEmaDb = null;
+    this._levelEmaSamplesSinceLastPick = 0;
 
     this.concealerSize = Math.trunc(sr * this.concealerDuration);
     this.fadeSize = Math.trunc(sr * this.fadeDuration);
@@ -484,6 +492,12 @@ export class GranSpeechMask {
     for (let i = 0; i < x.length; i++) this.pendingVoice.push(x[i]);
     const maxLen = Math.trunc(this.pendingVoiceMaxDuration * this.sr);
     if (this.pendingVoice.length > maxLen) this.pendingVoice.splice(0, this.pendingVoice.length - maxLen);
+    // "Concealer level smoothing" EMA (this.levelSmoothingTimeConstant) -
+    // counts every sample since the last actual pick, active or silent
+    // alike (see refresh's own copy of this line), so getConcealer's own
+    // time-based smoothing stays correct across a real pause, not just
+    // between consecutive active chunks.
+    this._levelEmaSamplesSinceLastPick += x.length;
 
     if (!this.pendingSpeechActive) {
       this.pendingSpeechActive = true; // voice just started after being idle - the fixed window begins now
@@ -514,6 +528,9 @@ export class GranSpeechMask {
     for (let i = 0; i < x.length; i++) this.pendingVoice.push(x[i]);
     const maxLen = Math.trunc(this.pendingVoiceMaxDuration * this.sr);
     if (this.pendingVoice.length > maxLen) this.pendingVoice.splice(0, this.pendingVoice.length - maxLen);
+    // "Concealer level smoothing" EMA - see update()'s own copy of this
+    // line for why this keeps counting through silence too.
+    this._levelEmaSamplesSinceLastPick += x.length;
     // Once a pending-speech window has started, silence doesn't pause or
     // cancel it - it keeps counting toward the fixed pendingVoiceMaxDuration
     // deadline exactly like a voice-active chunk would (see updateMemory).
@@ -1005,16 +1022,36 @@ export class GranSpeechMask {
     // with dozens of eligible entries, that's dozens of redundant passes
     // over the same buffer every single concealing event, which is what
     // caused real audible lag.
-    // "Level smoothing" checkbox (debug.html only, this.levelSmoothingEnabled) -
-    // checked averages liveGatedMeanSquare's chunked/gated RMS across the
-    // whole ~1800ms of pendingVoice, same as always; unchecked hands it only
-    // the most recent outLen (~300ms) instead, so a pick's level matches the
-    // speech that's actually audible RIGHT NOW rather than being dragged down
-    // by quieter/silent audio from before a pause - at the cost of a less
-    // stable level once speech has been continuously playing for a while
-    // (see the real-pipeline onset figures from the session that added this).
-    const liveWindow = this.levelSmoothingEnabled ? pv : pv.slice(Math.max(0, pv.length - outLen));
-    const liveMeanSq = liveGatedMeanSquare(liveWindow, this.sr, outLen);
+    // Always just the most recent outLen (~300ms) of pendingVoice, not the
+    // whole ~1800ms buffer (see levelSmoothingTimeConstant just below for
+    // why a longer window was dropped entirely) - so a pick's RAW level
+    // matches the speech that's actually audible RIGHT NOW rather than
+    // being dragged down by quieter/silent audio from before a pause (see
+    // the real-pipeline onset figures from the session that added this).
+    const recentPv = pv.slice(Math.max(0, pv.length - outLen));
+    const rawLiveMeanSq = liveGatedMeanSquare(recentPv, this.sr, outLen);
+
+    // "Concealer level smoothing (s)" slider (debug.html only,
+    // this.levelSmoothingTimeConstant) - an EMA of the raw level above, in
+    // dB, smoothing out pick-to-pick level variance. 0 (the default) is a
+    // true no-op (alpha below is forced to 1, so liveMeanSq is bit-for-bit
+    // rawLiveMeanSq). This EMA only ever updates here, inside
+    // getConcealer() - which stream.js only calls on voice-active chunks
+    // (silence goes through refresh() instead) - so unlike the old
+    // (deleted) ~1800ms chunked-average approach, a real pause never drags
+    // it down: it just freezes at "the level speech was last at", which is
+    // normally already close to accurate once speech resumes. The
+    // trade-off: a genuine, deliberate volume change WITHIN one continuous
+    // utterance (no pause in between) takes this many seconds to catch up
+    // too, same as any leveler/EMA - there's no way to get pick-to-pick
+    // stability without some reaction time.
+    const targetDb = 10 * Math.log10(Math.max(rawLiveMeanSq, 1e-12));
+    const levelEmaDt = Math.max(this._levelEmaSamplesSinceLastPick, 1) / this.sr;
+    this._levelEmaSamplesSinceLastPick = 0;
+    if (this._levelEmaDb === null) this._levelEmaDb = targetDb; // no reference yet - adopt this pick's own level outright
+    const levelEmaAlpha = this.levelSmoothingTimeConstant > 0 ? 1 - Math.exp(-levelEmaDt / this.levelSmoothingTimeConstant) : 1;
+    this._levelEmaDb += (targetDb - this._levelEmaDb) * levelEmaAlpha;
+    const liveMeanSq = 10 ** (this._levelEmaDb / 10);
     let primaryVoiceName = '';
     for (let p = 0; p < picks.length; p++) {
       const { idx, weight } = picks[p];
